@@ -4,7 +4,7 @@ mod codegen;
 
 
 use parser::Parser;
-use wasmtime::{Engine, Instance, Module, Store};
+use wasmtime::{Engine, Instance, Module, Store, Val};
 
 
 #[derive(Debug, PartialEq)]
@@ -112,15 +112,41 @@ fn is_keyword(word: &str) -> bool {
     matches!(word, "fn" | "return" | "uses" | "let")
 }
 
-fn run_wasm(wat: &str, name: &str, a: i64, b: i64) -> Result<i64, String> {
+/// Lex, parse, type-check and generate wasm text for the function `name`.
+fn compile(source: &str, name: &str) -> Result<String, String> {
+    let tokens = lex(source).map_err(|e| format!("lex: {}", e))?;
+    let functions = Parser::new(tokens)
+        .parse_program()
+        .map_err(|e| format!("parse: {}", e))?;
+    typeck::check_program(&functions).map_err(|e| format!("type: {}", e))?;
+    let function = functions
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or_else(|| format!("codegen: no function named '{}'", name))?;
+    // The one codegen call: swap for codegen::module_to_wat(&functions) once it lands.
+    codegen::to_wat(function).map_err(|e| format!("codegen: {}", e))
+}
+
+/// Instantiate `wat` and call its export `name` with i64 args; traps come back as Err.
+fn run(wat: &str, name: &str, args: &[i64]) -> Result<i64, String> {
+    let rt = |e: wasmtime::Error| format!("runtime: {}", e);
     let engine = Engine::default();
-    let module = Module::new(&engine, wat).map_err(|e| e.to_string())?;
+    let module = Module::new(&engine, wat).map_err(rt)?;
     let mut store = Store::new(&engine, ());
-    let instance = Instance::new(&mut store, &module, &[]).map_err(|e| e.to_string())?;
+    let instance = Instance::new(&mut store, &module, &[]).map_err(rt)?;
     let func = instance
-        .get_typed_func::<(i64, i64), i64>(&mut store, name)
-        .map_err(|e| e.to_string())?;
-    func.call(&mut store, (a, b)).map_err(|e| e.to_string())
+        .get_func(&mut store, name)
+        .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
+    let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
+    let mut results = [Val::I64(0)];
+    func.call(&mut store, &params, &mut results).map_err(rt)?;
+    results[0]
+        .i64()
+        .ok_or_else(|| "runtime: result is not an i64".to_string())
+}
+
+fn compile_and_run(source: &str, name: &str, args: &[i64]) -> Result<i64, String> {
+    run(&compile(source, name)?, name, args)
 }
 
 fn check_source(source: &str) -> Result<usize, String> {
@@ -140,35 +166,17 @@ fn report(title: &str, source: &str) {
 
 fn run_add() {
     let source = "fn add(a: Int, b: Int) -> Int:\n    return a + b\n";
-    let tokens = match lex(source) {
-        Ok(tokens) => tokens,
-        Err(message) => {
-            println!("lex error: {}\n", message);
-            return;
-        }
-    };
-    let functions = match Parser::new(tokens).parse_program() {
-        Ok(functions) => functions,
-        Err(message) => {
-            println!("parse error: {}\n", message);
-            return;
-        }
-    };
-    if let Err(message) = typeck::check_program(&functions) {
-        println!("type error: {}\n", message);
-        return;
-    }
-    let wat = match codegen::to_wat(&functions[0]) {
+    let wat = match compile(source, "add") {
         Ok(wat) => wat,
         Err(message) => {
-            println!("codegen error: {}\n", message);
+            println!("error: {}\n", message);
             return;
         }
     };
     println!("{}", wat);
-    match run_wasm(&wat, "add", 7, 5) {
+    match run(&wat, "add", &[7, 5]) {
         Ok(result) => println!("add(7, 5) = {}\n", result),
-        Err(message) => println!("runtime error: {}\n", message),
+        Err(message) => println!("{}\n", message),
     }
 }
 
@@ -194,7 +202,7 @@ fn main() {
 }
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    use super::{check_source, compile_and_run};
 
     const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\n";
 
@@ -230,5 +238,36 @@ mod tests {
     fn argument_count_is_checked() {
         let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note()\n");
         assert!(check_source(&src).is_err());
+    }
+
+    #[test]
+    fn runs_add() {
+        let src = "fn add(a: Int, b: Int) -> Int:\n    return a + b\n";
+        assert_eq!(compile_and_run(src, "add", &[7, 5]), Ok(12));
+    }
+
+    #[test]
+    fn runs_mix() {
+        let src = "fn mix(a: Int, b: Int) -> Int:\n    return a * 2 - b\n";
+        assert_eq!(compile_and_run(src, "mix", &[7, 5]), Ok(9));
+    }
+
+    #[test]
+    fn runs_three_args() {
+        let src = "fn sum3(a: Int, b: Int, c: Int) -> Int:\n    return a + b * c\n";
+        assert_eq!(compile_and_run(src, "sum3", &[1, 2, 3]), Ok(7));
+    }
+
+    #[test]
+    fn wrong_name_is_err() {
+        let src = "fn add(a: Int, b: Int) -> Int:\n    return a + b\n";
+        assert!(compile_and_run(src, "nope", &[1, 2]).is_err());
+    }
+
+    #[test]
+    fn division_by_zero_traps_as_err() {
+        let src = "fn div(a: Int, b: Int) -> Int:\n    return a / b\n";
+        let err = compile_and_run(src, "div", &[1, 0]).unwrap_err();
+        assert!(err.starts_with("runtime: "), "{}", err);
     }
 }

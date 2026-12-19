@@ -1,0 +1,8 @@
+# A match must handle both ok and err, in that order.
+# reject: line 8: match needs an err(name) arm here
+
+fn get(r: Result(Int)) -> Int:
+    match r:
+        ok(v):
+            return v
+    return 0

@@ -148,7 +148,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "true" | "false")
 }
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
@@ -239,7 +239,7 @@ fn run_add() {
 fn main() {
     report(
         "caller passes its File key to a callee, and main lists File",
-        "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\nfn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden))\n",
+        "fn read_note(file: File) -> Result(Text) uses File:\n    return read(file)\n\nfn main(warden: Warden) -> Result(Text) uses File:\n    return read_note(file_key(warden))\n",
     );
     report(
         "callee needs Net, but the caller does not list it",
@@ -288,6 +288,13 @@ mod tests {
     }
 
     #[test]
+    fn missing_allowed_file_is_an_err_value() {
+        let src = "fn main(warden: Warden) -> Int uses File:\n    match read(file_key(warden)):\n        ok(text):\n            return 1\n        err(e):\n            print(e)\n            return 2\n";
+        let missing = Host::allowing_file(notes().with_file_name("no_such_file.txt"));
+        assert_eq!(compile_and_run_output(src, "main", &[], missing), Ok((2, "file not found\n".to_string())));
+    }
+
+    #[test]
     fn file_key_fails_when_host_grants_no_file() {
         let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden))\n");
         let err = compile_and_run(&src, "main", &[]).unwrap_err();
@@ -312,8 +319,8 @@ mod tests {
     fn call_read_with(handle: i32) -> Result<i64, String> {
         let wat = format!(
             "(module (import \"sentinel\" \"clock_key\" (func $clock_key (param i32) (result i32)))\n\
-             (import \"sentinel\" \"read\" (func $read (param i32) (result i64)))\n\
-             (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} call $read))"
+             (import \"sentinel\" \"read\" (func $read (param i32) (result i32)))\n\
+             (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} call $read i64.extend_i32_u))"
         );
         run(&wat, "f", &[], Host::allowing_file(notes()))
     }
@@ -333,7 +340,8 @@ mod tests {
         assert_eq!(compile_and_run(src, "fact", &[10]), Ok(3628800));
     }
 
-    const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\n";
+    // Returns the file's length, or 0 if it can't be read.
+    const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    match read(file):\n        ok(text):\n            return len(text)\n        err(e):\n            return 0\n\n";
 
     #[test]
     fn passing_a_held_key_is_allowed() {
@@ -504,7 +512,7 @@ mod tests {
     #[test]
     fn key_rules_apply_inside_branches() {
         assert!(check_source("fn f(file: File, a: Int) -> Int:\n    if a > 0:\n        return read(file)\n    return 0\n").is_err());
-        assert!(check_source("fn f(file: File, a: Int) -> Int uses File:\n    if a > 0:\n        return 0\n    else:\n        return read(file)\n").is_ok());
+        assert!(check_source("fn f(file: File, a: Int) -> Result(Text) uses File:\n    if a > 0:\n        return err(\"no\")\n    else:\n        return read(file)\n").is_ok());
         assert!(check_source("fn f(net: Net) -> Int uses Net:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_ok());
         assert!(check_source("fn f(net: Net) -> Int:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_err());
     }
@@ -540,6 +548,33 @@ mod tests {
         assert!(check_source("fn f(t: Text) -> Int uses File:\n    return read(t)\n").is_err()); // Text is not a key
         assert!(check_source("fn f() -> Text:\n    return \"open\n").is_err());
         assert!(check_source("fn f() -> Text:\n    return \"bad \\q\"\n").is_err());
+    }
+
+    #[test]
+    fn result_type_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        let arms = "    match r:\n        ok(v):\n            return v\n        err(e):\n            return 0\n";
+        ok(&format!("fn f(r: Result(Int)) -> Int:\n{arms}")).unwrap();
+        ok("fn f(a: Int) -> Result(Int):\n    if a > 0:\n        return ok(a)\n    return err(\"not positive\")\n").unwrap();
+        ok("fn f() -> Int:\n    let r: Result(Bool) = err(\"x\")\n    let s = ok(true)\n    return 0\n").unwrap();
+        ok("fn g(r: Result(Text)) -> Int:\n    return 0\n\nfn f() -> Int:\n    return g(err(\"x\"))\n").unwrap();
+        // err needs a known Result type, and always carries Text.
+        assert!(ok("fn f() -> Int:\n    let r = err(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Result(Int):\n    return err(1)\n").is_err());
+        // Payloads are Int, Bool or Text, and ok(v) must match the declared type.
+        assert!(ok("fn f(r: Result(File)) -> Int:\n    return 0\n").is_err());
+        assert!(ok("fn f(file: File) -> Int:\n    let r = ok(file)\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Result(Int):\n    return ok(\"text\")\n").is_err());
+        // match needs a Result and both arms, in order; the names are scoped to their arm.
+        assert!(ok(&format!("fn f(r: Int) -> Int:\n{arms}")).is_err());
+        assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            return v\n    return 0\n").is_err());
+        assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        err(e):\n            return 0\n        ok(v):\n            return v\n").is_err());
+        assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            let x = 1\n        err(e):\n            let y = e\n    return v\n").is_err());
+        assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            return e\n        err(e):\n            return 0\n").is_err());
+        assert!(ok("fn f(r: Result(Int), v: Int) -> Int:\n    match r:\n        ok(v):\n            return v\n        err(e):\n            return 0\n").is_err());
+        // A match returns only if both arms do.
+        assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            return v\n        err(e):\n            print(e)\n").is_err());
+        assert!(ok("fn ok(a: Int) -> Int:\n    return a\n").is_err());
     }
 
     #[test]

@@ -1,0 +1,33 @@
+# Plain / traps on zero. safe_div returns a Result(Int) the caller must match on instead.
+# expect: main() = 7
+# expect: div_or(10, 0, -1) = -1
+# expect: div_or(10, 3, -1) = 3
+# prints: 21 / 3 worked
+# prints: 1 / 0 failed: division by zero
+
+fn safe_div(a: Int, b: Int) -> Result(Int):
+    if b == 0:
+        return err("division by zero")
+    return ok(a / b)
+
+fn div_or(a: Int, b: Int, fallback: Int) -> Int:
+    match safe_div(a, b):
+        ok(q):
+            return q
+        err(e):
+            return fallback
+
+fn main() -> Int:
+    let first = safe_div(21, 3)
+    let answer: Int = div_or(21, 3, 0)
+    match first:
+        ok(q):
+            print("21 / 3 worked")
+        err(e):
+            print("21 / 3 failed: " + e)
+    match safe_div(1, 0):
+        ok(q2):
+            print("1 / 0 worked")
+        err(e2):
+            print("1 / 0 failed: " + e2)
+    return answer

@@ -69,6 +69,14 @@ fn text_at(c: &mut Caller<'_, Host>, ptr: i32) -> Result<Vec<u8>, Error> {
     Ok(data.get(start + 4..start + 4 + len).ok_or_else(bad)?.to_vec())
 }
 
+/// Copies `bytes` into fresh memory from the module's own allocator.
+fn put(c: &mut Caller<'_, Host>, bytes: &[u8]) -> Result<i32, Error> {
+    let alloc = c.get_export("rt.alloc").and_then(|e| e.into_func()).ok_or_else(|| Error::msg("module exports no allocator"))?;
+    let ptr = alloc.typed::<i32, i32>(&*c)?.call(&mut *c, bytes.len() as i32)?;
+    memory(c)?.write(&mut *c, ptr as u32 as usize, bytes)?;
+    Ok(ptr)
+}
+
 /// The module every compiled program imports from; codegen emits matching imports.
 pub const IMPORTS: &str = "sentinel";
 
@@ -83,14 +91,19 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     linker.func_wrap(IMPORTS, "clock_key", |mut c: Caller<'_, Host>, warden: i32| c.data_mut().issue(warden, Key::Clock))?;
     linker.func_wrap(IMPORTS, "random_key", |mut c: Caller<'_, Host>, warden: i32| c.data_mut().issue(warden, Key::Random))?;
 
-    // shortcut: read returns the file's byte length because Text is not in yet; return the contents once it is (week 3).
-    linker.func_wrap(IMPORTS, "read", |c: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
-        match c.data().get(key) {
-            Some(Key::File(path)) => std::fs::read(path)
-                .map(|bytes| bytes.len() as i64)
-                .map_err(|e| Error::msg(format!("read {}: {}", path.display(), e))),
-            _ => Err(Error::msg(format!("handle {} is not a File key", key))),
-        }
+    // A bad handle still traps, but a missing or unreadable allowed file is an Err the program handles.
+    linker.func_wrap(IMPORTS, "read", |mut c: Caller<'_, Host>, key: i32| -> Result<i32, Error> {
+        let path = match c.data().get(key) {
+            Some(Key::File(path)) => path.clone(),
+            _ => return Err(Error::msg(format!("handle {} is not a File key", key))),
+        };
+        let (tag, bytes) = match std::fs::read(&path) {
+            Ok(bytes) => (0u32, bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, b"file not found".to_vec()),
+            Err(e) => (1, e.to_string().into_bytes()),
+        };
+        let text = put(&mut c, &[&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat())?;
+        put(&mut c, &[tag.to_le_bytes(), (text as u32).to_le_bytes(), [0; 4]].concat())
     })?;
     // print needs no key: it writes only to the host's own output buffer.
     linker.func_wrap(IMPORTS, "print", |mut c: Caller<'_, Host>, text: i32| -> Result<(), Error> {

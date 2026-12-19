@@ -5,9 +5,9 @@ use crate::parser::{Expr, Function, Stmt, StmtKind};
 use crate::host::{IMPORTS, WARDEN};
 
 // Key builtins and print become host imports: (name, wasm params, wasm result or "" for none).
-// Keys are i32 handles; Text is an i32 pointer.
+// Keys are i32 handles; Text and Result are i32 pointers.
 const BUILTINS: [(&str, &str, &str); 9] = [
-    ("read", "i32", "i64"),
+    ("read", "i32", "i32"),
     ("fetch", "i32", "i64"),
     ("now", "i32", "i64"),
     ("roll", "i32", "i64"),
@@ -19,7 +19,8 @@ const BUILTINS: [(&str, &str, &str); 9] = [
 ];
 
 /// Helpers every module carries. Names hold a `.`, which Sentinel names can't, so they never clash.
-/// A Text is a pointer to `[len: i32][bytes]` in linear memory.
+/// A Text is a pointer to `[len: i32][bytes]` in linear memory; a Result is a pointer to a
+/// 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err (payload is Text).
 // shortcut: memory is a bump allocator that never frees; add freeing (or a GC) once programs run long.
 const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
     global.get $rt.heap
@@ -46,6 +47,16 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
         br 0
       end
     end
+    local.get $p)
+  (func $rt.cell (param $tag i32) (param $payload i64) (result i32) (local $p i32)
+    i32.const 12
+    call $rt.alloc
+    local.tee $p
+    local.get $tag
+    i32.store
+    local.get $p
+    local.get $payload
+    i64.store offset=4
     local.get $p)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
@@ -207,6 +218,7 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     match ty {
         "Int" => Ok("i64"),
         "Bool" | "Text" => Ok("i32"),
+        result if result.starts_with("Result(") => Ok("i32"),
         "File" | "Net" | "Clock" | "Random" | "Warden" => Ok("i32"),
         other => Err(other),
     }
@@ -233,6 +245,20 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 emit_block(then_body, cx, locals, out)?;
                 out.push_str("else\n    ");
                 emit_block(else_body, cx, locals, out)?;
+                out.push_str("end\n    ");
+            }
+            StmtKind::Match { value, ok_name, ok_body, err_name, err_body } => {
+                // `.` can't appear in a Sentinel name, so the cell's local never clashes.
+                let cell = format!("{}.cell", ok_name);
+                let ok_ty = wasm_type(&cx.locals[ok_name]).map_err(|t| format!("type {} is not compiled yet", t))?;
+                locals.push_str(&format!(" (local ${cell} i32) (local ${ok_name} {ok_ty}) (local ${err_name} i32)"));
+                emit_expr(value, cx, out)?;
+                out.push_str(&format!(
+                    "local.tee ${cell}\n    i32.load\n    i32.eqz\n    if\n    local.get ${cell}\n    {ok_ty}.load offset=4\n    local.set ${ok_name}\n    "
+                ));
+                emit_block(ok_body, cx, locals, out)?;
+                out.push_str(&format!("else\n    local.get ${cell}\n    i32.load offset=4\n    local.set ${err_name}\n    "));
+                emit_block(err_body, cx, locals, out)?;
                 out.push_str("end\n    ");
             }
             StmtKind::Expr(expr) => {
@@ -284,6 +310,14 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
         Expr::Call { name, args } if name == "len" => {
             emit_expr(&args[0], cx, out)?;
             out.push_str("i32.load\n    i64.extend_i32_u\n    ");
+        }
+        Expr::Call { name, args } if name == "ok" || name == "err" => {
+            out.push_str(if name == "ok" { "i32.const 0\n    " } else { "i32.const 1\n    " });
+            emit_expr(&args[0], cx, out)?;
+            if expr_wasm_type(&args[0], cx) == "i32" {
+                out.push_str("i64.extend_i32_u\n    ");
+            }
+            out.push_str("call $rt.cell\n    ");
         }
         Expr::Call { name, args } => {
             // A user function's Warden parameter is not a wasm parameter, so its argument is not pushed.

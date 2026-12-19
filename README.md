@@ -79,11 +79,12 @@ cargo test
 | `src/main.rs` | Lexer, demo runner, tests |
 | `src/parser.rs` | Builds functions: parameters, return types, `uses`, `return`, arithmetic, calls |
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
-| `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`, `let`, `if`/`else`, calls |
+| `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
 
 ## Not built yet
 
-- Compiling key operations (`read`, `fetch`, `now`, `roll`, key creation)
-- A `Result` type so programs can handle their own failures
-- Text, lists, loops, real file access
-- Handling division by zero, which currently traps at runtime
+- Lists and loops
+- `read` taking a path checked against the File key (it reads the one file the host allows)
+- Network access (the host refuses every Net key)
+- Freeing memory (Text and Result values are never freed)
+- Plain `/` still traps on zero; `examples/safe_div.sen` shows a `Result`-returning version

@@ -7,11 +7,39 @@ enum Type {
     Int,
     Bool,
     Text,
+    Result(Payload),
     Warden,
     File,
     Net,
     Clock,
     Random,
+}
+
+/// What a Result can hold when it is ok. Keys are left out, so a Result can't smuggle one.
+#[derive(Debug, PartialEq, Clone, Copy)]
+enum Payload {
+    Int,
+    Bool,
+    Text,
+}
+
+impl Payload {
+    fn of(ty: Type) -> Option<Payload> {
+        match ty {
+            Type::Int => Some(Payload::Int),
+            Type::Bool => Some(Payload::Bool),
+            Type::Text => Some(Payload::Text),
+            _ => None,
+        }
+    }
+
+    fn ty(self) -> Type {
+        match self {
+            Payload::Int => Type::Int,
+            Payload::Bool => Type::Bool,
+            Payload::Text => Type::Text,
+        }
+    }
 }
 
 impl Type {
@@ -30,7 +58,14 @@ fn type_from_name(name: &str) -> Result<Type, String> {
         "Net" => Ok(Type::Net),
         "Clock" => Ok(Type::Clock),
         "Random" => Ok(Type::Random),
-        other => Err(format!("unknown type '{}'", other)),
+        other => match other.strip_prefix("Result(").and_then(|rest| rest.strip_suffix(')')) {
+            Some(inner) => type_from_name(inner)
+                .ok()
+                .and_then(Payload::of)
+                .map(Type::Result)
+                .ok_or_else(|| format!("Result can hold Int, Bool or Text, not '{}'", inner)),
+            None => Err(format!("unknown type '{}'", other)),
+        },
     }
 }
 
@@ -46,7 +81,7 @@ fn builtin(name: &str) -> Option<Builtin> {
         // print needs no key: its output goes only to the host.
         "print" => Some(Builtin { needs: None, params: vec![Type::Text], returns: None }),
         "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
-        "read" => key(Type::File, Type::File, Type::Int),
+        "read" => key(Type::File, Type::File, Type::Result(Payload::Text)),
         "fetch" => key(Type::Net, Type::Net, Type::Int),
         "now" => key(Type::Clock, Type::Clock, Type::Int),
         "roll" => key(Type::Random, Type::Random, Type::Int),
@@ -63,7 +98,7 @@ fn builtin(name: &str) -> Option<Builtin> {
 pub fn check_program(functions: &[Function]) -> Result<Vec<HashMap<String, String>>, String> {
     let mut table: HashMap<&str, &Function> = HashMap::new();
     for function in functions {
-        if builtin(&function.name).is_some() {
+        if builtin(&function.name).is_some() || function.name == "ok" || function.name == "err" {
             return Err(format!(
                 "line {}: '{}' is a built-in name and cannot be redefined",
                 function.line, function.name
@@ -137,9 +172,9 @@ fn check_block(
         match &stmt.kind {
             StmtKind::Let { name, ty, value } => {
                 // Checked before the name is added, so `let a = a` is a use before declaration.
-                let found = type_of(value, &scope, uses, table).map_err(at)?;
-                if let Some(ty) = ty {
-                    let expected = type_from_name(ty).map_err(at)?;
+                let expected = ty.as_deref().map(type_from_name).transpose().map_err(at)?;
+                let found = type_with(value, expected, &scope, uses, table).map_err(at)?;
+                if let Some(expected) = expected {
                     if expected != found {
                         return Err(at(format!(
                             "let '{}': expected {:?}, found {:?}",
@@ -153,7 +188,7 @@ fn check_block(
                 scope.insert(name.clone(), found);
             }
             StmtKind::Return(expr) => {
-                let found = type_of(expr, &scope, uses, table).map_err(at)?;
+                let found = type_with(expr, return_type, &scope, uses, table).map_err(at)?;
                 match return_type {
                     Some(expected) if expected == found => {}
                     Some(expected) => {
@@ -176,6 +211,26 @@ fn check_block(
                 let then_returns = check_block(then_body, return_type, scope.clone(), declared, uses, table)?;
                 let else_returns = check_block(else_body, return_type, scope.clone(), declared, uses, table)?;
                 if then_returns && else_returns {
+                    always_returns = true;
+                }
+            }
+            StmtKind::Match { value, ok_name, ok_body, err_name, err_body } => {
+                let payload = match type_of(value, &scope, uses, table).map_err(at)? {
+                    Type::Result(payload) => payload.ty(),
+                    other => return Err(at(format!("match needs a Result, found {:?}", other))),
+                };
+                // Each arm's name is visible only in that arm, but still unique in the function.
+                let mut arm = |name: &String, ty: Type, body: &[Stmt]| -> Result<bool, String> {
+                    if declared.insert(name.clone(), ty).is_some() {
+                        return Err(at(format!("'{}' is already declared", name)));
+                    }
+                    let mut arm_scope = scope.clone();
+                    arm_scope.insert(name.clone(), ty);
+                    check_block(body, return_type, arm_scope, declared, uses, table)
+                };
+                let ok_returns = arm(ok_name, payload, ok_body)?;
+                let err_returns = arm(err_name, Type::Text, err_body)?;
+                if ok_returns && err_returns {
                     always_returns = true;
                 }
             }
@@ -229,6 +284,23 @@ fn type_of(
     }
 }
 
+/// Like `type_of`, but `err(..)` takes its Result type from what is expected here.
+fn type_with(
+    expr: &Expr,
+    expected: Option<Type>,
+    scope: &HashMap<String, Type>,
+    uses: &[Type],
+    table: &HashMap<&str, &Function>,
+) -> Result<Type, String> {
+    match (expr, expected) {
+        (Expr::Call { name, args }, Some(result @ Type::Result(_))) if name == "err" => {
+            check_args(name, &[Type::Text], args, scope, uses, table)?;
+            Ok(result)
+        }
+        _ => type_of(expr, scope, uses, table),
+    }
+}
+
 /// The type a call returns, or None for one that returns nothing.
 fn call_type(
     name: &str,
@@ -237,6 +309,19 @@ fn call_type(
     uses: &[Type],
     table: &HashMap<&str, &Function>,
 ) -> Result<Option<Type>, String> {
+    if name == "ok" {
+        if args.len() != 1 {
+            return Err(format!("'ok' takes 1 argument(s), got {}", args.len()));
+        }
+        let found = type_of(&args[0], scope, uses, table)?;
+        return match Payload::of(found) {
+            Some(payload) => Ok(Some(Type::Result(payload))),
+            None => Err(format!("ok(...) can hold Int, Bool or Text, not {:?}", found)),
+        };
+    }
+    if name == "err" {
+        return Err("err(...) needs a known Result type: return it, give the let a type, or pass it as an argument".to_string());
+    }
     if let Some(call) = builtin(name) {
         if let Some(needs) = call.needs.filter(|needs| !uses.contains(needs)) {
             return Err(format!(
@@ -292,7 +377,7 @@ fn check_args(
         ));
     }
     for (index, (arg, expected)) in args.iter().zip(params.iter()).enumerate() {
-        let found = type_of(arg, scope, uses, table)?;
+        let found = type_with(arg, Some(*expected), scope, uses, table)?;
         if found != *expected {
             return Err(format!(
                 "argument {} of '{}': expected {:?}, found {:?}",

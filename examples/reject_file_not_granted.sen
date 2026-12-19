@@ -2,4 +2,8 @@
 # reject: this host grants no File access
 
 fn main(warden: Warden) -> Int uses File:
-    return read(file_key(warden))
+    match read(file_key(warden)):
+        ok(text):
+            return len(text)
+        err(e):
+            return 0

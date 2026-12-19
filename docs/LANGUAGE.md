@@ -20,6 +20,7 @@ fn add(a: Int, b: Int) -> Int:
 | `Int` | 64-bit signed integer | `i64` |
 | `Bool` | `true` or `false` | `i32` |
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
+| `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -41,6 +42,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
   - A `let` inside an `if` branch is not visible after that branch.
 - `if cond:` … optionally followed by `else:` …. The condition must be `Bool`.
 - A call on its own line, like `print(t)`. Any value it returns is dropped. Nothing else may stand alone.
+- `match r:` with an `ok(name):` arm and then an `err(name):` arm. See [Result](#result).
 
 ## Expressions
 
@@ -70,6 +72,36 @@ fn main() -> Int:
 
 `main()` prints `hello, world` and returns 11.
 
+## Result
+
+`Result(T)` holds either an ok value of type `T` (`Int`, `Bool` or `Text`) or an error message, which is always `Text`. It is one built-in type, not a general generic: `Result(File)` and `Result(Result(Int))` are rejected.
+
+- `ok(v)` makes an ok Result. Its type comes from `v`, so `ok(3)` is a `Result(Int)`.
+- `err("message")` makes an error. It can only appear where the Result type is already known: in a `return`, a `let` with a type, or as an argument.
+- The only way to look inside is `match`. Both arms are required, `ok` first:
+
+```
+match r:
+    ok(v):
+        ...
+    err(e):
+        ...
+```
+
+- `v` has the Result's ok type and `e` is `Text`. Each name is visible only in its own arm, and like a `let` it must be unique in the function.
+- A `match` counts as returning only if both arms return.
+
+At runtime a Result is an `i32` pointer to a 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err.
+
+Plain `/` still traps on zero. To handle it, write a function that returns a Result:
+
+```
+fn safe_div(a: Int, b: Int) -> Result(Int):
+    if b == 0:
+        return err("division by zero")
+    return ok(a / b)
+```
+
 ## Permission keys
 
 - `Warden` may only be a parameter of `main`. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.
@@ -83,21 +115,27 @@ The type checker decides who may hold a key. The host (the Rust program running 
 - A key is an `i32` handle into a table the host owns. Wasm code never sees what a key covers, and a handle the host did not issue, or one of the wrong kind, makes the call fail.
 - `main`'s Warden is issued by the host when the program starts. Callers don't pass it in.
 - `file_key(warden)` gives a File key for the one file the host allows. If the host allows no file, the call fails with "this host grants no File access".
-- `read(file)` returns the file's length in bytes. It will return the text once `Text` exists.
+- `read(file)` returns a `Result(Text)`: ok with the file's contents, or `err("file not found")` if the allowed file doesn't exist. A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
 - `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6.
 - The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
-- Runtime failures are traps for now. They become `Err` values once `Result` exists.
+- Every other runtime failure (a refused key, a forged handle, division by zero) stops the program. The host turns it into an error, and the program cannot catch it.
 
 ```
-fn read_note(file: File) -> Int uses File:
-    return read(file)
+fn show(file: File) -> Int uses File:
+    match read(file):
+        ok(text):
+            print(text)
+            return len(text)
+        err(e):
+            print("could not read: " + e)
+            return 0
 
 fn main(warden: Warden) -> Int uses File:
     let file = file_key(warden)
-    return read_note(file)
+    return show(file)
 ```
 
-When the host allows `examples/notes.txt`, `main()` returns that file's size in bytes. When the host allows no file, the same program fails at `file_key`.
+When the host allows `examples/notes.txt`, `main()` prints the file and returns its length. When the allowed file is missing, it prints `could not read: file not found` and returns 0. When the host allows no file, the program fails at `file_key`.
 
 ## Example
 

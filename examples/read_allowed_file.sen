@@ -1,10 +1,20 @@
-# The host lets File keys read examples/notes.txt only; read returns its byte length.
+# The host lets File keys read examples/notes.txt only. read gives a Result(Text):
+# ok with the file's contents, or err if the allowed file is missing (see read_missing_file.sen).
+# notes.txt ends with a newline, so printing it adds an empty line.
 # allow-file: notes.txt
 # expect: main() = 68
+# prints: Sentinel notes: the one file the example host lets a File key read.
+# prints:
 
-fn read_note(file: File) -> Int uses File:
-    return read(file)
+fn show(file: File) -> Int uses File:
+    match read(file):
+        ok(text):
+            print(text)
+            return len(text)
+        err(e):
+            print("could not read: " + e)
+            return 0
 
 fn main(warden: Warden) -> Int uses File:
     let file = file_key(warden)
-    return read_note(file)
+    return show(file)

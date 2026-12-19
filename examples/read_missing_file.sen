@@ -1,0 +1,18 @@
+# The same program as read_allowed_file.sen, but the file the host allows does not exist.
+# The File key is still issued; read gives err("file not found"), which the program handles.
+# allow-file: missing.txt
+# expect: main() = 0
+# prints: could not read: file not found
+
+fn show(file: File) -> Int uses File:
+    match read(file):
+        ok(text):
+            print(text)
+            return len(text)
+        err(e):
+            print("could not read: " + e)
+            return 0
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    return show(file)

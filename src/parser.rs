@@ -29,6 +29,8 @@ pub enum StmtKind {
     If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
     /// A call on its own line, like `print(t)`; any value it returns is dropped.
     Expr(Expr),
+    /// `match value:` with an `ok(ok_name):` arm, then an `err(err_name):` arm.
+    Match { value: Expr, ok_name: String, ok_body: Vec<Stmt>, err_name: String, err_body: Vec<Stmt> },
 }
 
 #[derive(Debug)]
@@ -81,6 +83,18 @@ impl Parser {
         Err(format!("expected a name, found {:?}", self.peek()))
     }
 
+    /// A type name, or `Result(Inner)`, kept as text like `Result(Int)`.
+    fn parse_type(&mut self) -> Result<String, String> {
+        let name = self.expect_ident()?;
+        if name != "Result" {
+            return Ok(name);
+        }
+        self.expect(Token::Symbol('('))?;
+        let inner = self.expect_ident()?;
+        self.expect(Token::Symbol(')'))?;
+        Ok(format!("Result({})", inner))
+    }
+
     pub fn parse_function(&mut self) -> Result<Function, String> {
         let line = self.line();
         self.expect(Token::Keyword("fn".to_string()))?;
@@ -92,7 +106,7 @@ impl Parser {
             loop {
                 let param_name = self.expect_ident()?;
                 self.expect(Token::Symbol(':'))?;
-                let ty = self.expect_ident()?;
+                let ty = self.parse_type()?;
                 params.push(Param { name: param_name, ty });
                 if self.peek() == Some(&Token::Symbol(',')) {
                     self.pos += 1;
@@ -105,7 +119,7 @@ impl Parser {
 
         let return_type = if self.peek() == Some(&Token::Arrow) {
             self.pos += 1;
-            Some(self.expect_ident()?)
+            Some(self.parse_type()?)
         } else {
             None
         };
@@ -187,12 +201,23 @@ impl Parser {
             };
             return Ok(StmtKind::If { cond, then_body, else_body });
         }
+        if self.peek() == Some(&Token::Keyword("match".to_string())) {
+            self.pos += 1;
+            let value = self.parse_expr()?;
+            self.expect(Token::Symbol(':'))?;
+            self.expect(Token::Newline)?;
+            self.expect(Token::Indent)?;
+            let (ok_name, ok_body) = self.parse_arm("ok")?;
+            let (err_name, err_body) = self.parse_arm("err")?;
+            self.expect(Token::Dedent)?;
+            return Ok(StmtKind::Match { value, ok_name, ok_body, err_name, err_body });
+        }
         if self.peek() == Some(&Token::Keyword("let".to_string())) {
             self.pos += 1;
             let name = self.expect_ident()?;
             let ty = if self.peek() == Some(&Token::Symbol(':')) {
                 self.pos += 1;
-                Some(self.expect_ident()?)
+                Some(self.parse_type()?)
             } else {
                 None
             };
@@ -210,6 +235,22 @@ impl Parser {
         let value = self.parse_expr()?;
         self.expect(Token::Newline)?;
         Ok(StmtKind::Expr(value))
+    }
+
+    // `ok(name):` or `err(name):` and its block.
+    fn parse_arm(&mut self, word: &str) -> Result<(String, Vec<Stmt>), String> {
+        if self.peek() != Some(&Token::Ident(word.to_string())) {
+            return Err(format!(
+                "match needs an {}(name) arm here (ok first, then err), found {:?}",
+                word,
+                self.peek()
+            ));
+        }
+        self.pos += 1;
+        self.expect(Token::Symbol('('))?;
+        let name = self.expect_ident()?;
+        self.expect(Token::Symbol(')'))?;
+        Ok((name, self.parse_block()?))
     }
 
     // Comparisons bind looser than + and -, and do not chain.

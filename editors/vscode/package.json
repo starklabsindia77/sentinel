@@ -1,0 +1,28 @@
+{
+  "name": "sentinel-lang",
+  "displayName": "Sentinel",
+  "description": "Syntax highlighting for the Sentinel language (.sen)",
+  "version": "0.1.0",
+  "publisher": "sentinel-lang",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/starklabsindia77/sentinel" },
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "sentinel",
+        "aliases": ["Sentinel", "sentinel"],
+        "extensions": [".sen"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sentinel",
+        "scopeName": "source.sentinel",
+        "path": "./syntaxes/sentinel.tmLanguage.json"
+      }
+    ]
+  }
+}

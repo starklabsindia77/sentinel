@@ -1,0 +1,67 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Sentinel",
+  "scopeName": "source.sentinel",
+  "fileTypes": ["sen"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#function" },
+    { "include": "#keyword" },
+    { "include": "#key-type" },
+    { "include": "#type" },
+    { "include": "#constant" },
+    { "include": "#number" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "#.*$",
+      "name": "comment.line.number-sign.sentinel"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.sentinel",
+      "patterns": [{ "match": "\\\\[n\"\\\\]", "name": "constant.character.escape.sentinel" }]
+    },
+    "function": {
+      "match": "\\b(fn)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "storage.type.function.sentinel" },
+        "2": { "name": "entity.name.function.sentinel" }
+      }
+    },
+    "keyword": {
+      "patterns": [
+        { "match": "\\b(if|else|match|return)\\b", "name": "keyword.control.sentinel" },
+        { "match": "\\b(fn|let|uses)\\b", "name": "keyword.other.sentinel" },
+        { "match": "\\b(ok|err)\\b(?=\\s*\\()", "name": "support.function.result.sentinel" }
+      ]
+    },
+    "key-type": {
+      "match": "\\b(Warden|File|Net|Clock|Random)\\b",
+      "name": "storage.modifier.key.sentinel"
+    },
+    "type": {
+      "match": "\\b(Int|Bool|Text|Result)\\b",
+      "name": "support.type.sentinel"
+    },
+    "constant": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.boolean.sentinel"
+    },
+    "number": {
+      "match": "\\b[0-9]+\\b",
+      "name": "constant.numeric.integer.sentinel"
+    },
+    "operator": {
+      "patterns": [
+        { "match": "->", "name": "punctuation.separator.return-type.sentinel" },
+        { "match": "==|!=|<=|>=|<|>", "name": "keyword.operator.comparison.sentinel" },
+        { "match": "[+\\-*/]", "name": "keyword.operator.arithmetic.sentinel" },
+        { "match": "=", "name": "keyword.operator.assignment.sentinel" }
+      ]
+    }
+  }
+}

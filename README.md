@@ -122,6 +122,8 @@ sentinel fmt app.sen --check   # exit 1 if it isn't formatted (CI runs this on e
 
 The formatter fixes indentation (4 spaces per block), spacing around operators and after commas, blank lines (one between functions, no runs of blanks) and trailing whitespace. It keeps `#` comments. It never changes what a program means: before it returns, it lexes its output again and refuses to write anything if the tokens differ from the input's.
 
+[editors/vscode](editors/vscode) is a minimal VS Code extension: syntax highlighting (key types stand out), `#` comments, brackets and indent after `:`. No language server yet. Its README says how to install it locally.
+
 ## Layout
 
 | File | Role |

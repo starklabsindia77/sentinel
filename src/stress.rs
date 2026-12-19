@@ -193,6 +193,19 @@ fn key_bypass_attempts_are_rejected() {
         ("expected File, found Int", format!("{main_file}    let l = [3]\n    let t = read(l[0])\n    return 0\n")),
         ("expected Text or a List, found File", format!("{main_file}    return len(file_key(warden))\n")),
         ("only a List can be indexed, found File", format!("{main_file}    let f = file_key(warden)\n    return f[0]\n")),
+        // a record field can't be a key, and a record or its fields never pass for one
+        ("not 'Warden'", "record Box:\n    w: Warden\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("not 'List(Int)'", format!("record Box:\n    l: List(Int)\n\n{main_file}    return 0\n")),
+        ("expected Int, found File", format!("record Box:\n    n: Int\n\n{main_file}    let b = Box(file_key(warden))\n    return 0\n")),
+        ("expected File, found Int", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1).n)\n    return 0\n")),
+        ("expected File, found Record", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1))\n    return 0\n")),
+        ("only a record has fields, found File", format!("{main_file}    return file_key(warden).n\n")),
+        ("built-in name and cannot be a record", format!("record File:\n    n: Int\n\n{main_file}    return 0\n")),
+        ("built-in name and cannot be a record", "record file_key:\n    n: Int\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("expected Int, found File", format!("{main_file}    let q = div(file_key(warden), 1)\n    return 0\n")),
+        // standard helpers get no exemption, and replacing one doesn't skip the key rules
+        ("'read_or' needs the File key", "fn main(warden: Warden) -> Int:\n    let t = read_or(file_key(warden), \"x\")\n    return 0\n".into()),
+        ("'read' needs the File key", "fn read_or(f: File, t: Text) -> Text:\n    let r = read(f)\n    return t\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
         // a key made or used inside a loop body still needs uses; a loop counter is never a key
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    for i in range(0, 2):\n        let f = file_key(warden)\n    return 0\n".into()),
         ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i)\n    return 0\n")),

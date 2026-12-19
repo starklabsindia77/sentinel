@@ -137,12 +137,13 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 
 ## Not built yet
 
-- Records, assignment, `break`, and changing a list after it is made (`for i in range(a, b)` loops and `List(Int|Bool|Text)` exist)
+- Assignment, `break`, and changing a list or record after it is made (`for` loops, lists and records exist)
 - `read` taking a path checked against the File key (it reads the one file the host allows)
 - Network access (the host refuses every Net key; there is no `--allow-net`)
 - More than one `--allow-file`, or passing arguments to `main`
+- A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `read_or`)
 - Freeing memory (Text and Result values are never freed)
-- Plain `/` still traps on zero; `examples/safe_div.sen` shows a `Result`-returning version
+- A check that `/` can't be given zero (plain `/` still traps; the built-in `div(a, b)` returns a `Result` instead)
 
 ## License
 

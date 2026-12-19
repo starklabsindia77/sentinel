@@ -1,0 +1,47 @@
+# The standard library: plain Sentinel, compiled with every program and checked by the same
+# type checker, so a helper that touches a key must list it in uses like any other function.
+# A program's own function with the same name replaces the standard one.
+# The helpers don't call each other, so replacing one can't break another.
+
+fn abs(n: Int) -> Int:
+    # The minimum Int has no positive partner; like 0 - n, it wraps and stays negative.
+    if n < 0:
+        return 0 - n
+    return n
+
+fn min(a: Int, b: Int) -> Int:
+    if a < b:
+        return a
+    return b
+
+fn max(a: Int, b: Int) -> Int:
+    if a > b:
+        return a
+    return b
+
+fn clamp(n: Int, low: Int, high: Int) -> Int:
+    if n < low:
+        return low
+    if n > high:
+        return high
+    return n
+
+fn contains(xs: List(Int), n: Int) -> Bool:
+    for i in range(0, len(xs)):
+        if xs[i] == n:
+            return true
+    return false
+
+fn contains_text(xs: List(Text), t: Text) -> Bool:
+    for i in range(0, len(xs)):
+        if xs[i] == t:
+            return true
+    return false
+
+# The one helper that uses a key: it says so, and so must every caller.
+fn read_or(file: File, fallback: Text) -> Text uses File:
+    match read(file):
+        ok(text):
+            return text
+        err(e):
+            return fallback

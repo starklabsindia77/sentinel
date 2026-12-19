@@ -151,18 +151,31 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "record" | "true" | "false")
+}
+
+/// The standard library, in Sentinel; see the top of the file.
+const STD: &str = include_str!("std.sen");
+
+/// Adds the standard library's functions, except any the program defines itself.
+fn with_std(functions: &mut Vec<parser::Function>, records: &[parser::Record]) -> Result<(), String> {
+    let (std, _) = Parser::new(lex(STD)?).parse_program().map_err(|e| format!("std.sen: {e}"))?;
+    let taken = |name: &str| functions.iter().any(|f| f.name == name) || records.iter().any(|r| r.name == name);
+    let missing: Vec<_> = std.into_iter().filter(|f| !taken(&f.name)).collect();
+    functions.extend(missing);
+    Ok(())
 }
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
 fn compile(source: &str, name: &str) -> Result<String, String> {
     // Lex, parse and type errors start with `line N:`, which says where they are.
-    let functions = Parser::new(lex(source)?).parse_program()?;
-    let locals = typeck::check_program(&functions)?;
+    let (mut functions, records) = Parser::new(lex(source)?).parse_program()?;
+    with_std(&mut functions, &records)?;
+    let locals = typeck::check_program(&functions, &records)?;
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
-    codegen::module_to_wat(&functions, &locals).map_err(|e| format!("codegen: {}", e))
+    codegen::module_to_wat(&functions, &records, &locals).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
@@ -212,9 +225,11 @@ fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) ->
 #[allow(dead_code)] // used by tests
 fn check_source(source: &str) -> Result<usize, String> {
     let tokens = lex(source)?;
-    let functions = Parser::new(tokens).parse_program()?;
-    typeck::check_program(&functions)?;
-    Ok(functions.len())
+    let (mut functions, records) = Parser::new(tokens).parse_program()?;
+    let count = functions.len();
+    with_std(&mut functions, &records)?;
+    typeck::check_program(&functions, &records)?;
+    Ok(count)
 }
 
 const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]\n       sentinel fmt <file.sen> [--write | --check]";
@@ -427,8 +442,8 @@ mod tests {
     #[test]
     fn let_compiles_and_runs() {
         let tokens = super::lex(AREA).unwrap();
-        let functions = super::Parser::new(tokens).parse_program().unwrap();
-        let locals = super::typeck::check_program(&functions).unwrap();
+        let functions = super::Parser::new(tokens).parse_program().unwrap().0;
+        let locals = super::typeck::check_program(&functions, &[]).unwrap();
         let wat = super::codegen::to_wat(&functions[0], &locals[0]).unwrap();
         assert_eq!(super::run(&wat, "area", &[6, 7], Host::default()).unwrap(), 43);
     }
@@ -436,8 +451,8 @@ mod tests {
     const MAX: &str = "fn max(a: Int, b: Int) -> Int:\n    if a > b:\n        return a\n    else:\n        return b\n";
 
     fn compile(src: &str) -> String {
-        let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap();
-        let locals = super::typeck::check_program(&functions).unwrap();
+        let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap().0;
+        let locals = super::typeck::check_program(&functions, &[]).unwrap();
         super::codegen::to_wat(&functions[0], &locals[0]).unwrap()
     }
 
@@ -662,6 +677,49 @@ mod tests {
     }
 
     #[test]
+    fn record_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        let point = "record P:\n    x: Int\n    ok: Bool\n\n";
+        ok(&format!("{point}fn f(p: P) -> Bool:\n    return p.ok\n")).unwrap();
+        ok(&format!("{point}fn f() -> P:\n    return P(1, true)\n")).unwrap();
+        // Fields are given in order with matching types, and must exist.
+        assert!(ok(&format!("{point}fn f() -> P:\n    return P(true, 1)\n")).is_err());
+        assert!(ok(&format!("{point}fn f() -> P:\n    return P(1)\n")).is_err());
+        assert!(ok(&format!("{point}fn f(p: P) -> Int:\n    return p.z\n")).is_err());
+        assert!(ok(&format!("{point}fn f(p: P) -> Int:\n    return p.ok\n")).is_err());
+        assert!(ok("fn f(n: Int) -> Int:\n    return n.x\n").is_err());
+        // Names are unique across records, functions and built-ins; fields are unique in a record.
+        assert!(ok(&format!("{point}{point}fn f() -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn P() -> Int:\n    return 0\n")).is_err());
+        assert!(ok("record Int:\n    x: Int\n\nfn f() -> Int:\n    return 0\n").is_err());
+        assert!(ok("record R:\n    x: Int\n    x: Bool\n\nfn f() -> Int:\n    return 0\n").is_err());
+        // Fields hold Int, Bool or Text only; records don't go in Lists or Results, and have no ==.
+        assert!(ok(&format!("{point}record Q:\n    p: P\n\nfn f() -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f(l: List(P)) -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f() -> Int:\n    let r = ok(P(1, true))\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f(a: P, b: P) -> Bool:\n    return a == b\n")).is_err());
+        let src = format!("record T:\n    a: Int\n    s: Text\n    b: Bool\n\nfn make(n: Int) -> T:\n    return T(n, \"abc\", n > 0)\n\nfn f(n: Int) -> Int:\n    let t = make(n)\n    if t.b:\n        return t.a + len(t.s) + len(make(0).s)\n    return t.a\n");
+        assert_eq!(compile_and_run(&src, "f", &[5]), Ok(11));
+        assert_eq!(compile_and_run(&src, "f", &[-2]), Ok(-2));
+    }
+
+    #[test]
+    fn std_helpers() {
+        let run = |body: &str| compile_and_run(&format!("fn f(a: Int) -> Int:\n{body}"), "f", &[3]);
+        assert_eq!(run("    return abs(0 - a) + min(a, 9) + max(a, 9) + clamp(a, 5, 8)\n"), Ok(3 + 3 + 9 + 5));
+        assert_eq!(run("    if contains([1, 2, 3], a):\n        if contains_text([\"x\"], \"y\"):\n            return 2\n        return 1\n    return 0\n"), Ok(1));
+        assert_eq!(run("    if contains([], a):\n        return 1\n    return 0\n"), Ok(0));
+        // A program's own function replaces the standard one of the same name.
+        let own = "fn max(a: Int, b: Int) -> Int:\n    return 42\n\nfn f(a: Int) -> Int:\n    return max(a, 1)\n";
+        assert_eq!(compile_and_run(own, "f", &[3]), Ok(42));
+        // The key-using helper is held to the usual rules: callers must list File.
+        let err = check_source("fn f(file: File) -> Text:\n    return read_or(file, \"none\")\n").unwrap_err();
+        assert!(err.contains("'read_or' needs the File key"), "{err}");
+        assert!(check_source("fn f(file: File) -> Text uses File:\n    return read_or(file, \"none\")\n").is_ok());
+        assert!(check_source("fn f() -> Text uses File:\n    return read_or(3, \"none\")\n").is_err());
+    }
+
+    #[test]
     fn errors_say_which_line() {
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return y\n").unwrap_err();
         assert_eq!(err, "line 3: unknown name 'y': declare it with let, or take it as a parameter");
@@ -697,9 +755,23 @@ mod tests {
 
     #[test]
     fn division_by_zero_traps_as_err() {
-        let src = "fn div(a: Int, b: Int) -> Int:\n    return a / b\n";
-        let err = compile_and_run(src, "div", &[1, 0]).unwrap_err();
+        let src = "fn quot(a: Int, b: Int) -> Int:\n    return a / b\n";
+        let err = compile_and_run(src, "quot", &[1, 0]).unwrap_err();
         assert!(err.starts_with("runtime: "), "{}", err);
+    }
+
+    #[test]
+    fn div_returns_err_instead_of_trapping() {
+        // Returns the quotient, or 1000 + the length of the err message.
+        let src = "fn f(a: Int, b: Int) -> Int:\n    match div(a, b):\n        ok(q):\n            return q\n        err(e):\n            return 1000 + len(e)\n";
+        assert_eq!(compile_and_run(src, "f", &[-7, 2]), Ok(-3));
+        assert_eq!(compile_and_run(src, "f", &[5, 0]), Ok(1000 + "division by zero".len() as i64));
+        assert_eq!(compile_and_run(src, "f", &[i64::MIN, -1]), Ok(1000 + "division overflow".len() as i64));
+        assert_eq!(compile_and_run(src, "f", &[i64::MIN, 1]), Ok(i64::MIN));
+        assert!(check_source("fn f() -> Int:\n    return div(1, 2)\n").is_err()); // a Result, not an Int
+        assert!(check_source("fn f() -> Result(Int):\n    return div(1, true)\n").is_err());
+        assert!(check_source("fn f() -> Result(Int):\n    return div(1)\n").is_err());
+        assert!(check_source("fn div(a: Int, b: Int) -> Int:\n    return 0\n").is_err());
     }
 
     /// Runs every examples/*.sen. Header lines say what to check:

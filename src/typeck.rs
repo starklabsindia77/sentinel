@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::parser::{Expr, Function, Stmt, StmtKind};
+use crate::parser::{Expr, Function, Record, Stmt, StmtKind};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Type {
@@ -9,6 +9,8 @@ enum Type {
     Text,
     Result(Payload),
     List(Payload),
+    /// A program's record type, by its place in the program's list of records.
+    Record(usize),
     Warden,
     File,
     Net,
@@ -16,8 +18,8 @@ enum Type {
     Random,
 }
 
-/// What a Result can hold when it is ok, and what a List can hold. Keys are left out,
-/// so neither can smuggle one.
+/// What a Result can hold when it is ok, and what a List or a record field can hold.
+/// Keys are left out, so none of them can smuggle one.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Payload {
     Int,
@@ -79,6 +81,31 @@ fn type_from_name(name: &str) -> Result<Type, String> {
     }
 }
 
+/// Every function and record in the program, by name.
+struct Table<'a> {
+    functions: HashMap<&'a str, &'a Function>,
+    records: &'a [Record],
+}
+
+impl Table<'_> {
+    fn record(&self, name: &str) -> Option<usize> {
+        self.records.iter().position(|record| record.name == name)
+    }
+
+    /// A type name that may also be one of the program's records.
+    fn ty(&self, name: &str) -> Result<Type, String> {
+        self.record(name).map(Type::Record).map_or_else(|| type_from_name(name), Ok)
+    }
+
+    /// How codegen sees a type: records by name, everything else as it is written.
+    fn name(&self, ty: Type) -> String {
+        match ty {
+            Type::Record(index) => self.records[index].name.clone(),
+            other => format!("{:?}", other),
+        }
+    }
+}
+
 struct Builtin {
     needs: Option<Type>,
     params: Vec<Type>,
@@ -91,6 +118,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         // print needs no key: its output goes only to the host.
         "print" => Some(Builtin { needs: None, params: vec![Type::Text], returns: None }),
         "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
+        // Division the program can handle: a zero divisor or an overflow is an err, not a trap.
+        "div" => Some(Builtin { needs: None, params: vec![Type::Int, Type::Int], returns: Some(Type::Result(Payload::Int)) }),
         "read" => key(Type::File, Type::File, Type::Result(Payload::Text)),
         "fetch" => key(Type::Net, Type::Net, Type::Int),
         "now" => key(Type::Clock, Type::Clock, Type::Int),
@@ -105,16 +134,35 @@ fn builtin(name: &str) -> Option<Builtin> {
 
 /// On success, gives each function's parameter and local types by name (names are unique per function),
 /// so codegen can pick wasm types and instructions.
-pub fn check_program(functions: &[Function]) -> Result<Vec<HashMap<String, String>>, String> {
-    let mut table: HashMap<&str, &Function> = HashMap::new();
+pub fn check_program(functions: &[Function], records: &[Record]) -> Result<Vec<HashMap<String, String>>, String> {
+    let reserved = |name: &str| builtin(name).is_some() || name == "ok" || name == "err";
+    for (index, record) in records.iter().enumerate() {
+        let at = |e: String| format!("line {}: {}", record.line, e);
+        if reserved(&record.name) || type_from_name(&record.name).is_ok() || record.name == "Result" || record.name == "List" {
+            return Err(at(format!("'{}' is a built-in name and cannot be a record", record.name)));
+        }
+        if records[..index].iter().any(|other| other.name == record.name) || functions.iter().any(|f| f.name == record.name) {
+            return Err(at(format!("'{}' is defined twice", record.name)));
+        }
+        for (place, field) in record.fields.iter().enumerate() {
+            if record.fields[..place].iter().any(|other| other.name == field.name) {
+                return Err(at(format!("record '{}' has field '{}' twice", record.name, field.name)));
+            }
+            // Same rule as List and Result, so a record can never carry a key or the Warden.
+            if type_from_name(&field.ty).ok().and_then(Payload::of).is_none() {
+                return Err(at(format!("a record field can hold Int, Bool or Text, not '{}'", field.ty)));
+            }
+        }
+    }
+    let mut table = Table { functions: HashMap::new(), records };
     for function in functions {
-        if builtin(&function.name).is_some() || function.name == "ok" || function.name == "err" {
+        if reserved(&function.name) {
             return Err(format!(
                 "line {}: '{}' is a built-in name and cannot be redefined",
                 function.line, function.name
             ));
         }
-        if table.insert(function.name.as_str(), function).is_some() {
+        if table.functions.insert(function.name.as_str(), function).is_some() {
             return Err(format!("line {}: function '{}' is defined twice", function.line, function.name));
         }
     }
@@ -122,7 +170,7 @@ pub fn check_program(functions: &[Function]) -> Result<Vec<HashMap<String, Strin
     functions.iter().map(|function| check_function(function, &table)).collect()
 }
 
-fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Result<HashMap<String, String>, String> {
+fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, String>, String> {
     // Signature errors point at the `fn` line; body errors at their own statement.
     let at = |e: String| format!("line {}: {}", function.line, e);
     let mut uses: Vec<Type> = Vec::new();
@@ -136,7 +184,7 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
 
     let mut scope: HashMap<String, Type> = HashMap::new();
     for param in &function.params {
-        let ty = type_from_name(&param.ty).map_err(at)?;
+        let ty = table.ty(&param.ty).map_err(at)?;
         if ty == Type::Warden && function.name != "main" {
             return Err(at(format!(
                 "only 'main' may receive a Warden, but '{}' does",
@@ -149,7 +197,7 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
     }
 
     let return_type = match &function.return_type {
-        Some(name) => Some(type_from_name(name).map_err(at)?),
+        Some(name) => Some(table.ty(name).map_err(at)?),
         None => None,
     };
     // A returned Warden would reach a caller other than main: the Warden only ever lives in main.
@@ -166,7 +214,7 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
         )));
     }
 
-    Ok(declared.into_iter().map(|(name, ty)| (name, format!("{:?}", ty))).collect())
+    Ok(declared.into_iter().map(|(name, ty)| (name, table.name(ty))).collect())
 }
 
 /// Checks a block and reports whether every path through it returns.
@@ -178,7 +226,7 @@ fn check_block(
     mut scope: HashMap<String, Type>,
     declared: &mut HashMap<String, Type>,
     uses: &[Type],
-    table: &HashMap<&str, &Function>,
+    table: &Table,
 ) -> Result<bool, String> {
     let mut always_returns = false;
     for stmt in body {
@@ -186,7 +234,7 @@ fn check_block(
         match &stmt.kind {
             StmtKind::Let { name, ty, value } => {
                 // Checked before the name is added, so `let a = a` is a use before declaration.
-                let expected = ty.as_deref().map(type_from_name).transpose().map_err(at)?;
+                let expected = ty.as_deref().map(|name| table.ty(name)).transpose().map_err(at)?;
                 let found = type_with(value, expected, &scope, uses, table).map_err(at)?;
                 if let Some(expected) = expected {
                     if expected != found {
@@ -279,7 +327,7 @@ fn type_of(
     expr: &Expr,
     scope: &HashMap<String, Type>,
     uses: &[Type],
-    table: &HashMap<&str, &Function>,
+    table: &Table,
 ) -> Result<Type, String> {
     match expr {
         Expr::Int(_) => Ok(Type::Int),
@@ -336,6 +384,16 @@ fn type_of(
             }
             Ok(payload.ty())
         }
+        Expr::Field { value, field } => match type_of(value, scope, uses, table)? {
+            Type::Record(index) => {
+                let record = &table.records[index];
+                match record.fields.iter().find(|f| &f.name == field) {
+                    Some(found) => table.ty(&found.ty),
+                    None => Err(format!("record '{}' has no field '{}'", record.name, field)),
+                }
+            }
+            other => Err(format!("only a record has fields, found {:?}", other)),
+        },
     }
 }
 
@@ -345,7 +403,7 @@ fn type_with(
     expected: Option<Type>,
     scope: &HashMap<String, Type>,
     uses: &[Type],
-    table: &HashMap<&str, &Function>,
+    table: &Table,
 ) -> Result<Type, String> {
     match (expr, expected) {
         (Expr::Call { name, args }, Some(result @ Type::Result(_))) if name == "err" => {
@@ -363,7 +421,7 @@ fn call_type(
     args: &[Expr],
     scope: &HashMap<String, Type>,
     uses: &[Type],
-    table: &HashMap<&str, &Function>,
+    table: &Table,
 ) -> Result<Option<Type>, String> {
     if name == "ok" {
         if args.len() != 1 {
@@ -398,7 +456,16 @@ fn call_type(
         return Ok(call.returns);
     }
 
-    let callee = match table.get(name) {
+    if let Some(index) = table.record(name) {
+        let mut field_types = Vec::new();
+        for field in &table.records[index].fields {
+            field_types.push(table.ty(&field.ty)?);
+        }
+        check_args(name, &field_types, args, scope, uses, table)?;
+        return Ok(Some(Type::Record(index)));
+    }
+
+    let callee = match table.functions.get(name) {
         Some(callee) => *callee,
         None => return Err(format!("unknown function '{}': no fn by that name in this file", name)),
     };
@@ -418,11 +485,11 @@ fn call_type(
 
     let mut param_types = Vec::new();
     for param in &callee.params {
-        param_types.push(type_from_name(&param.ty)?);
+        param_types.push(table.ty(&param.ty)?);
     }
     check_args(name, &param_types, args, scope, uses, table)?;
 
-    callee.return_type.as_deref().map(type_from_name).transpose()
+    callee.return_type.as_deref().map(|name| table.ty(name)).transpose()
 }
 
 fn check_args(
@@ -431,7 +498,7 @@ fn check_args(
     args: &[Expr],
     scope: &HashMap<String, Type>,
     uses: &[Type],
-    table: &HashMap<&str, &Function>,
+    table: &Table,
 ) -> Result<(), String> {
     if args.len() != params.len() {
         return Err(format!(

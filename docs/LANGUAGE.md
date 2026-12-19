@@ -22,6 +22,7 @@ fn add(a: Int, b: Int) -> Int:
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
 | `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
 | `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
+| a record, like `Point` | named fields, declared with `record` | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -49,7 +50,8 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 ## Expressions
 
 - Integer literals, `true`, `false`, and names.
-- `+ - * /` on `Int`, with the usual precedence. Division by zero is a runtime trap.
+- `+ - * /` on `Int`, with the usual precedence. `/` by zero, or the minimum Int divided by `-1`, is a runtime trap that stops the program. Use `div` to handle those cases instead.
+- `div(a, b)` gives a `Result(Int)`: `ok(a / b)`, or `err("division by zero")`, or `err("division overflow")` for the minimum Int divided by `-1`. It needs no key. The quotient rounds toward zero, like `/`.
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
 - Calls: `f(a, b)`.
 
@@ -124,6 +126,28 @@ return xs[len(xs) - 1]
 - A list can't change after it is made: there is no assignment, append or item update. Lists have no `==`, `+` or `print`.
 - Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
 
+## Records
+
+```
+record Point:
+    x: Int
+    y: Int
+
+fn far(p: Point) -> Bool:
+    return p.x * p.x + p.y * p.y > 100
+
+fn main() -> Int:
+    let p = Point(3, 4)
+    return p.x + p.y
+```
+
+- `record Name:` at the top level, then one `field: Type` per indented line. Records can come before or after the functions that use them.
+- Build one with `Name(value, ...)`, giving every field in order. Read a field with `value.field`.
+- A field can hold only `Int`, `Bool` or `Text`: never a key, the Warden, a `List`, a `Result` or another record. `record Stash:` with a `file: File` field is rejected, the same as `List(File)`.
+- Records can't go in a `List` or a `Result` either. They have no `==`, `+` or `print`, and their fields can't change after the record is made.
+- A record's name can't be a built-in type or function name, a function's name, or another record's name. Field names must be unique within a record.
+- Layout: the same as a `List` of its fields, with field offsets fixed at compile time.
+
 ## Loops
 
 ```
@@ -138,6 +162,23 @@ for i in range(start, end):
 - The body may run zero times, so a `return` inside a loop never counts as returning on every path. The function still needs a `return` after the loop.
 - Key rules are the same inside a loop as anywhere else.
 - With no assignment yet, a loop can't keep a running total. Use it for early returns and for calls like `print`, and use recursion to accumulate.
+
+## Standard library
+
+Every program can call these without defining them. They are written in Sentinel (`src/std.sen`) and type-checked with the program, under the same key rules.
+
+| Function | Keys | Gives |
+|----------|------|-------|
+| `abs(n: Int) -> Int` | none | `n` without its sign. The minimum Int stays negative, as with `0 - n`. |
+| `min(a: Int, b: Int) -> Int`, `max(a: Int, b: Int) -> Int` | none | the smaller or larger value |
+| `clamp(n: Int, low: Int, high: Int) -> Int` | none | `n`, kept between `low` and `high` |
+| `contains(xs: List(Int), n: Int) -> Bool` | none | whether `n` is in `xs` |
+| `contains_text(xs: List(Text), t: Text) -> Bool` | none | whether `t` is in `xs` |
+| `read_or(file: File, fallback: Text) -> Text` | `File` | the file's text, or `fallback` if it can't be read |
+
+- A helper that touches a key lists it in `uses`, so a caller of `read_or` must list `File`, the same as for `read`.
+- A program's own function with the same name replaces the standard one. The replacement is checked like any other function, so it can't skip a key rule. The helpers don't call each other, so replacing one doesn't change another.
+- `len`, `print`, `div` and the key functions are built into the compiler, not part of `std.sen`.
 
 ## Permission keys
 

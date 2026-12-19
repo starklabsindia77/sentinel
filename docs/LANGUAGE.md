@@ -21,6 +21,7 @@ fn add(a: Int, b: Int) -> Int:
 | `Bool` | `true` or `false` | `i32` |
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
 | `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
+| `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -104,6 +105,24 @@ fn safe_div(a: Int, b: Int) -> Result(Int):
 ```
 
 Blocks and expressions may nest at most 200 deep (each `+`, `-`, `*` or `/` in a chain counts as one level); deeper programs are rejected with "nested more than 200 deep".
+
+## Lists
+
+```
+let xs = [10, 20, 30]
+let names: List(Text) = ["a", "b"]
+let none: List(Int) = []
+return xs[len(xs) - 1]
+```
+
+- `List(Int)`, `List(Bool)` and `List(Text)` are the only list types. `List` is built in, like `Result`; there are no general generics.
+- A list can't hold a key or the Warden, a `Result`, or another list. `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
+- A literal's items must all have the same type. An empty `[]` needs a known type: give the `let` a type, return it, or pass it as an argument.
+- `len(xs)` gives the number of items as an `Int`, the same as `len` on `Text`.
+- `xs[i]` needs an `Int` index and gives the item's type.
+- **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
+- A list can't change after it is made: there is no assignment, append or item update. Lists have no `==`, `+` or `print`.
+- Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
 
 ## Loops
 

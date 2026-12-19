@@ -124,7 +124,7 @@ The project hasn't had an outside security review yet. Treat it as a research pr
 
 ## Not built yet
 
-- Lists, records, assignment, and `break` (`for i in range(a, b)` loops exist)
+- Records, assignment, `break`, and changing a list after it is made (`for i in range(a, b)` loops and `List(Int|Bool|Text)` exist)
 - `read` taking a path checked against the File key (it reads the one file the host allows)
 - Network access (the host refuses every Net key; there is no `--allow-net`)
 - Flags for Clock and Random (the host issues those keys to any program today)

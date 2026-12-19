@@ -1,0 +1,6 @@
+# An index past the end stops the program instead of reading memory outside the list.
+# reject: unreachable
+
+fn main() -> Int:
+    let xs = [1, 2, 3]
+    return xs[3]

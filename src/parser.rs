@@ -44,6 +44,10 @@ pub enum Expr {
     Binary { op: char, left: Box<Expr>, right: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
     Compare { op: String, left: Box<Expr>, right: Box<Expr> },
+    /// `[a, b, c]`
+    List(Vec<Expr>),
+    /// `list[index]`
+    Index { list: Box<Expr>, index: Box<Expr> },
 }
 
 pub struct Parser {
@@ -99,16 +103,16 @@ impl Parser {
         Err(format!("expected a name, found {:?}", self.peek()))
     }
 
-    /// A type name, or `Result(Inner)`, kept as text like `Result(Int)`.
+    /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(Int)`.
     fn parse_type(&mut self) -> Result<String, String> {
         let name = self.expect_ident()?;
-        if name != "Result" {
+        if name != "Result" && name != "List" {
             return Ok(name);
         }
         self.expect(Token::Symbol('('))?;
         let inner = self.expect_ident()?;
         self.expect(Token::Symbol(')'))?;
-        Ok(format!("Result({})", inner))
+        Ok(format!("{}({})", name, inner))
     }
 
     pub fn parse_function(&mut self) -> Result<Function, String> {
@@ -335,8 +339,38 @@ impl Parser {
         Ok(left)
     }
 
+    // A value, then any number of `[index]` after it.
     fn parse_atom(&mut self) -> Result<Expr, String> {
+        let mut expr = self.parse_primary()?;
+        while self.peek() == Some(&Token::Symbol('[')) {
+            // Counted like `+`, so a long `x[0][0]...` chain can't build a tree too deep to walk.
+            self.deeper()?;
+            self.pos += 1;
+            let index = self.parse_expr()?;
+            self.expect(Token::Symbol(']'))?;
+            expr = Expr::Index { list: Box::new(expr), index: Box::new(index) };
+        }
+        Ok(expr)
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, String> {
         match self.peek() {
+            Some(Token::Symbol('[')) => {
+                self.pos += 1;
+                let mut items = Vec::new();
+                if self.peek() != Some(&Token::Symbol(']')) {
+                    loop {
+                        items.push(self.parse_expr()?);
+                        if self.peek() == Some(&Token::Symbol(',')) {
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Token::Symbol(']'))?;
+                Ok(Expr::List(items))
+            }
             Some(Token::Int(n)) => {
                 let n = *n;
                 self.pos += 1;

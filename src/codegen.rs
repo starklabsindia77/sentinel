@@ -21,6 +21,7 @@ const BUILTINS: [(&str, &str, &str); 9] = [
 /// Helpers every module carries. Names hold a `.`, which Sentinel names can't, so they never clash.
 /// A Text is a pointer to `[len: i32][bytes]` in linear memory; a Result is a pointer to a
 /// 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err (payload is Text).
+/// A List is a pointer to `[len: i32][item: 8 bytes]...`; i32 items (Bool, Text) are widened to i64.
 // shortcut: memory is a bump allocator that never frees; add freeing (or a GC) once programs run long.
 const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
     global.get $rt.heap
@@ -65,6 +66,43 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $payload
     i64.store offset=4
     local.get $p)
+  (func $rt.list_new (param $n i32) (result i32) (local $p i32)
+    local.get $n
+    i32.const 8
+    i32.mul
+    i32.const 4
+    i32.add
+    call $rt.alloc
+    local.tee $p
+    local.get $n
+    i32.store
+    local.get $p)
+  (func $rt.list_set (param $l i32) (param $i i32) (param $v i64) (result i32)
+    local.get $l
+    local.get $i
+    i32.const 8
+    i32.mul
+    i32.add
+    local.get $v
+    i64.store offset=4
+    local.get $l)
+  ;; an index outside 0..len (negative ones too, as unsigned) traps, so a list never reads past its items
+  (func $rt.list_at (param $l i32) (param $i i64) (result i64)
+    local.get $i
+    local.get $l
+    i32.load
+    i64.extend_i32_u
+    i64.ge_u
+    if
+      unreachable
+    end
+    local.get $l
+    local.get $i
+    i32.wrap_i64
+    i32.const 8
+    i32.mul
+    i32.add
+    i64.load offset=4)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -225,7 +263,7 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     match ty {
         "Int" => Ok("i64"),
         "Bool" | "Text" => Ok("i32"),
-        result if result.starts_with("Result(") => Ok("i32"),
+        boxed if boxed.starts_with("Result(") || boxed.starts_with("List(") => Ok("i32"),
         "File" | "Net" | "Clock" | "Random" | "Warden" => Ok("i32"),
         other => Err(other),
     }
@@ -313,8 +351,20 @@ fn expr_wasm_type(expr: &Expr, cx: &Cx) -> &'static str {
             None if name == "len" => "i64",
             None => BUILTINS.iter().find(|b| b.0 == name).map_or("i32", |b| b.2),
         },
-        Expr::Bool(_) | Expr::Compare { .. } | Expr::Str(_) => "i32",
+        Expr::Bool(_) | Expr::Compare { .. } | Expr::Str(_) | Expr::List(_) => "i32",
+        Expr::Index { list, .. } => item_wasm_type(list, cx),
     }
+}
+
+/// The wasm type of the items of a checked List expression.
+fn item_wasm_type(list: &Expr, cx: &Cx) -> &'static str {
+    let ty = match list {
+        Expr::List(items) => return items.first().map_or("i64", |item| expr_wasm_type(item, cx)),
+        Expr::Var(name) => cx.locals[name].as_str(),
+        Expr::Call { name, .. } => cx.functions.iter().find(|f| &f.name == name).and_then(|f| f.return_type.as_deref()).unwrap_or(""),
+        _ => "",
+    };
+    ty.strip_prefix("List(").and_then(|rest| rest.strip_suffix(')')).map_or("i64", |item| wasm_type(item).unwrap_or("i64"))
 }
 
 fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
@@ -351,6 +401,25 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
                 emit_expr(arg, cx, out)?;
             }
             out.push_str(&format!("call ${}\n    ", name));
+        }
+        Expr::List(items) => {
+            out.push_str(&format!("i32.const {}\n    call $rt.list_new\n    ", items.len()));
+            for (index, item) in items.iter().enumerate() {
+                out.push_str(&format!("i32.const {index}\n    "));
+                emit_expr(item, cx, out)?;
+                if expr_wasm_type(item, cx) == "i32" {
+                    out.push_str("i64.extend_i32_u\n    ");
+                }
+                out.push_str("call $rt.list_set\n    ");
+            }
+        }
+        Expr::Index { list, index } => {
+            emit_expr(list, cx, out)?;
+            emit_expr(index, cx, out)?;
+            out.push_str("call $rt.list_at\n    ");
+            if item_wasm_type(list, cx) == "i32" {
+                out.push_str("i32.wrap_i64\n    ");
+            }
         }
         Expr::Compare { op, left, right } => {
             let text = expr_wasm_type(left, cx) == "i32";

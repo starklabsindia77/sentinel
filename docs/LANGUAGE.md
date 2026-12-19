@@ -163,6 +163,23 @@ for i in range(start, end):
 - Key rules are the same inside a loop as anywhere else.
 - With no assignment yet, a loop can't keep a running total. Use it for early returns and for calls like `print`, and use recursion to accumulate.
 
+## Standard library
+
+Every program can call these without defining them. They are written in Sentinel (`src/std.sen`) and type-checked with the program, under the same key rules.
+
+| Function | Keys | Gives |
+|----------|------|-------|
+| `abs(n: Int) -> Int` | none | `n` without its sign. The minimum Int stays negative, as with `0 - n`. |
+| `min(a: Int, b: Int) -> Int`, `max(a: Int, b: Int) -> Int` | none | the smaller or larger value |
+| `clamp(n: Int, low: Int, high: Int) -> Int` | none | `n`, kept between `low` and `high` |
+| `contains(xs: List(Int), n: Int) -> Bool` | none | whether `n` is in `xs` |
+| `contains_text(xs: List(Text), t: Text) -> Bool` | none | whether `t` is in `xs` |
+| `read_or(file: File, fallback: Text) -> Text` | `File` | the file's text, or `fallback` if it can't be read |
+
+- A helper that touches a key lists it in `uses`, so a caller of `read_or` must list `File`, the same as for `read`.
+- A program's own function with the same name replaces the standard one. The replacement is checked like any other function, so it can't skip a key rule. The helpers don't call each other, so replacing one doesn't change another.
+- `len`, `print`, `div` and the key functions are built into the compiler, not part of `std.sen`.
+
 ## Permission keys
 
 - `Warden` may only be a parameter of `main`, and no function may return one. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.

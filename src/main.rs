@@ -153,10 +153,23 @@ fn is_keyword(word: &str) -> bool {
     matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "record" | "true" | "false")
 }
 
+/// The standard library, in Sentinel; see the top of the file.
+const STD: &str = include_str!("std.sen");
+
+/// Adds the standard library's functions, except any the program defines itself.
+fn with_std(functions: &mut Vec<parser::Function>, records: &[parser::Record]) -> Result<(), String> {
+    let (std, _) = Parser::new(lex(STD)?).parse_program().map_err(|e| format!("std.sen: {e}"))?;
+    let taken = |name: &str| functions.iter().any(|f| f.name == name) || records.iter().any(|r| r.name == name);
+    let missing: Vec<_> = std.into_iter().filter(|f| !taken(&f.name)).collect();
+    functions.extend(missing);
+    Ok(())
+}
+
 /// Lex, parse, type-check and generate wasm text for the function `name`.
 fn compile(source: &str, name: &str) -> Result<String, String> {
     // Lex, parse and type errors start with `line N:`, which says where they are.
-    let (functions, records) = Parser::new(lex(source)?).parse_program()?;
+    let (mut functions, records) = Parser::new(lex(source)?).parse_program()?;
+    with_std(&mut functions, &records)?;
     let locals = typeck::check_program(&functions, &records)?;
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
@@ -211,9 +224,11 @@ fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) ->
 #[allow(dead_code)] // used by tests
 fn check_source(source: &str) -> Result<usize, String> {
     let tokens = lex(source)?;
-    let (functions, records) = Parser::new(tokens).parse_program()?;
+    let (mut functions, records) = Parser::new(tokens).parse_program()?;
+    let count = functions.len();
+    with_std(&mut functions, &records)?;
     typeck::check_program(&functions, &records)?;
-    Ok(functions.len())
+    Ok(count)
 }
 
 const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>]";
@@ -641,6 +656,22 @@ mod tests {
         let src = format!("record T:\n    a: Int\n    s: Text\n    b: Bool\n\nfn make(n: Int) -> T:\n    return T(n, \"abc\", n > 0)\n\nfn f(n: Int) -> Int:\n    let t = make(n)\n    if t.b:\n        return t.a + len(t.s) + len(make(0).s)\n    return t.a\n");
         assert_eq!(compile_and_run(&src, "f", &[5]), Ok(11));
         assert_eq!(compile_and_run(&src, "f", &[-2]), Ok(-2));
+    }
+
+    #[test]
+    fn std_helpers() {
+        let run = |body: &str| compile_and_run(&format!("fn f(a: Int) -> Int:\n{body}"), "f", &[3]);
+        assert_eq!(run("    return abs(0 - a) + min(a, 9) + max(a, 9) + clamp(a, 5, 8)\n"), Ok(3 + 3 + 9 + 5));
+        assert_eq!(run("    if contains([1, 2, 3], a):\n        if contains_text([\"x\"], \"y\"):\n            return 2\n        return 1\n    return 0\n"), Ok(1));
+        assert_eq!(run("    if contains([], a):\n        return 1\n    return 0\n"), Ok(0));
+        // A program's own function replaces the standard one of the same name.
+        let own = "fn max(a: Int, b: Int) -> Int:\n    return 42\n\nfn f(a: Int) -> Int:\n    return max(a, 1)\n";
+        assert_eq!(compile_and_run(own, "f", &[3]), Ok(42));
+        // The key-using helper is held to the usual rules: callers must list File.
+        let err = check_source("fn f(file: File) -> Text:\n    return read_or(file, \"none\")\n").unwrap_err();
+        assert!(err.contains("'read_or' needs the File key"), "{err}");
+        assert!(check_source("fn f(file: File) -> Text uses File:\n    return read_or(file, \"none\")\n").is_ok());
+        assert!(check_source("fn f() -> Text uses File:\n    return read_or(3, \"none\")\n").is_err());
     }
 
     #[test]

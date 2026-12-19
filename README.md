@@ -129,6 +129,7 @@ The project hasn't had an outside security review yet. Treat it as a research pr
 - Network access (the host refuses every Net key; there is no `--allow-net`)
 - Flags for Clock and Random (the host issues those keys to any program today)
 - More than one `--allow-file`, or passing arguments to `main`
+- A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `read_or`)
 - Freeing memory (Text and Result values are never freed)
 - A check that `/` can't be given zero (plain `/` still traps; the built-in `div(a, b)` returns a `Result` instead)
 

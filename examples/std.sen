@@ -1,0 +1,18 @@
+# The standard library: abs, min, max, clamp, contains and contains_text need no key;
+# read_or(file, fallback) uses File, so its callers must list File too.
+# expect: main() = 12
+# expect: score(-40) = 0
+# expect: score(250) = 100
+# allow-file: notes.txt
+# prints: read the notes
+
+fn score(n: Int) -> Int:
+    return clamp(n, 0, 100)
+
+fn main(warden: Warden) -> Int uses File:
+    let notes = read_or(file_key(warden), "missing")
+    if contains_text(["a", "b"], "c"):
+        return 0
+    if notes != "missing":
+        print("read the notes")
+    return abs(0 - 5) + max(3, 7) + min(0, 9)

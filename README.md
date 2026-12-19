@@ -1,10 +1,12 @@
 # Sentinel
 
+[![CI](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml)
+
 Sentinel is a small, statically typed language with Python-style indentation. It compiles to WebAssembly. The compiler is written in Rust.
 
 Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.
 
-> Status: early research prototype. Functions, `Int`, `Bool`, `let`, `if`/`else` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
+> Status: early research prototype. Functions, `Int`, `Bool`, `Text`, `Result`, `let`, `if`/`else`, `match` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ## Permission keys
 
@@ -63,28 +65,53 @@ The checker also rejects calls with the wrong number of arguments. Each example 
 ## Running it
 
 ```bash
-cargo run
+cargo run -- run examples/read_allowed_file.sen --allow-file examples/notes.txt
 ```
 
-This runs the demo cases. It also compiles `add(a, b) = a + b` to WebAssembly and runs it with Wasmtime, which prints `add(7, 5) = 12`.
+`sentinel run app.sen` compiles `app.sen`, runs its `main`, and prints what the program printed. On any error (rejected by the checker, refused by the host, bad arguments) it prints the error and exits with status 1.
+
+Keys come only from flags. `--allow-file path` lets the program's File key read that one file. Without the flag the host grants no File access, so the same program is refused:
+
+```
+$ sentinel run examples/read_allowed_file.sen
+error: runtime: this host grants no File access
+```
+
+### Showcase: an untrusted plugin
+
+[`examples/plugin_phones_home.sen`](examples/plugin_phones_home.sen) is a plugin that is handed one File key to read its notes, then tries to send them over the network. It never got a Net key, so it never runs:
+
+```
+$ sentinel run examples/plugin_phones_home.sen --allow-file examples/notes.txt
+error: line 10: 'fetch' needs the Net key, which this function does not list in uses
+```
+
+[`examples/plugin_reads_its_file.sen`](examples/plugin_reads_its_file.sen) is the same plugin without the network call. It reads its one allowed file and works.
+
+### Tests
 
 ```bash
 cargo test
 ```
 
+Every `examples/*.sen` is also a test: its header comments say what it should return, print, or be rejected with.
+
 ## Layout
 
 | File | Role |
 |------|------|
-| `src/main.rs` | Lexer, demo runner, tests |
+| `src/main.rs` | Lexer, `sentinel run` CLI, tests |
 | `src/parser.rs` | Builds functions: parameters, return types, `uses`, `return`, arithmetic, calls |
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
+| `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
 
 ## Not built yet
 
 - Lists and loops
 - `read` taking a path checked against the File key (it reads the one file the host allows)
-- Network access (the host refuses every Net key)
+- Network access (the host refuses every Net key; there is no `--allow-net`)
+- Flags for Clock and Random (the host issues those keys to any program today)
+- More than one `--allow-file`, or passing arguments to `main`
 - Freeing memory (Text and Result values are never freed)
 - Plain `/` still traps on zero; `examples/safe_div.sen` shows a `Result`-returning version

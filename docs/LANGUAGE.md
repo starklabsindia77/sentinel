@@ -137,6 +137,14 @@ fn main(warden: Warden) -> Int uses File:
 
 When the host allows `examples/notes.txt`, `main()` prints the file and returns its length. When the allowed file is missing, it prints `could not read: file not found` and returns 0. When the host allows no file, the program fails at `file_key`.
 
+## Running a program
+
+```
+sentinel run app.sen [--allow-file path]
+```
+
+This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". From the repo, use `cargo run -- run app.sen ...`.
+
 ## Example
 
 ```

@@ -1,0 +1,7 @@
+[package]
+name = "sentinel"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+wasmtime = "51.0.2"

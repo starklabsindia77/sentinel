@@ -30,14 +30,17 @@ enum Key {
 pub const WARDEN: i32 = 0;
 
 impl Host {
+    #[cfg(test)] // only tests build hosts this way; the CLI sets fields directly
     pub fn allowing_file(path: impl Into<PathBuf>) -> Host {
         Host { file: Some(path.into()), ..Host::default() }
     }
 
+    #[cfg(test)]
     pub fn allow_clock(self) -> Host {
         Host { clock: true, ..self }
     }
 
+    #[cfg(test)]
     pub fn allow_random(self) -> Host {
         Host { random: true, ..self }
     }

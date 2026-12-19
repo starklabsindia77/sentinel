@@ -16,3 +16,5 @@ install-path = "CARGO_HOME"
 # Whether to install an updater program
 install-updater = false
 pr-run-mode = "upload"
+# release.yml is hand-edited (tags via env vars, v-only tag filter); keep those edits
+allow-dirty = ["ci"]

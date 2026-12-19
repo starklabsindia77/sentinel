@@ -14,6 +14,7 @@ enum Token {
     Keyword(String),
     Ident(String),
     Int(i64),
+    Str(String),
     Symbol(char),
     Arrow,
     Compare(String),
@@ -104,6 +105,28 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
                 .parse()
                 .map_err(|_| format!("line {}: number too large: {}", line_no, digits))?;
             tokens.push(Token::Int(value));
+        } else if c == '"' {
+            let mut text = String::new();
+            i += 1;
+            loop {
+                match chars.get(i) {
+                    None => return Err(format!("line {}: string is not closed", line_no)),
+                    Some('"') => break,
+                    Some('\\') => {
+                        text.push(match chars.get(i + 1) {
+                            Some('n') => '\n',
+                            Some('"') => '"',
+                            Some('\\') => '\\',
+                            _ => return Err(format!("line {}: unknown escape in string (use \\n, \\\" or \\\\)", line_no)),
+                        });
+                        i += 1;
+                    }
+                    Some(&ch) => text.push(ch),
+                }
+                i += 1;
+            }
+            i += 1;
+            tokens.push(Token::Str(text));
         } else if c == '-' && i + 1 < chars.len() && chars[i + 1] == '>' {
             tokens.push(Token::Arrow);
             i += 2;
@@ -132,16 +155,21 @@ fn is_keyword(word: &str) -> bool {
 fn compile(source: &str, name: &str) -> Result<String, String> {
     // Lex, parse and type errors start with `line N:`, which says where they are.
     let functions = Parser::new(lex(source)?).parse_program()?;
-    typeck::check_program(&functions)?;
+    let locals = typeck::check_program(&functions)?;
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
-    codegen::module_to_wat(&functions).map_err(|e| format!("codegen: {}", e))
+    codegen::module_to_wat(&functions, &locals).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
 /// Traps, including a key the host refuses, come back as Err.
-fn run(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<i64, String> {
+fn run(wat: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
+    run_with_output(wat, name, args, host).map(|(result, _)| result)
+}
+
+/// Like `run`, but also returns what the program printed.
+fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<(i64, String), String> {
     let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
     let engine = Engine::default();
     let module = Module::new(&engine, wat).map_err(rt)?;
@@ -156,9 +184,10 @@ fn run(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<i64, Strin
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
     func.call(&mut store, &params, &mut results).map_err(rt)?;
-    results[0]
+    let result = results[0]
         .i64()
-        .ok_or_else(|| "runtime: result is not an i64".to_string())
+        .ok_or_else(|| "runtime: result is not an i64".to_string())?;
+    Ok((result, store.into_data().out))
 }
 
 #[allow(dead_code)] // used by tests; main prints the wat between the two stages
@@ -169,6 +198,11 @@ fn compile_and_run(source: &str, name: &str, args: &[i64]) -> Result<i64, String
 #[allow(dead_code)] // used by tests
 fn compile_and_run_with(source: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
     run(&compile(source, name)?, name, args, host)
+}
+
+#[allow(dead_code)] // used by tests
+fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) -> Result<(i64, String), String> {
+    run_with_output(&compile(source, name)?, name, args, host)
 }
 
 fn check_source(source: &str) -> Result<usize, String> {
@@ -224,7 +258,7 @@ fn main() {
 }
 #[cfg(test)]
 mod tests {
-    use super::{check_source, compile_and_run, compile_and_run_with, run};
+    use super::{check_source, compile_and_run, compile_and_run_output, compile_and_run_with, run};
     use crate::host::Host;
 
     const ADD_TWICE: &str = "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n";
@@ -382,8 +416,8 @@ mod tests {
     fn let_compiles_and_runs() {
         let tokens = super::lex(AREA).unwrap();
         let functions = super::Parser::new(tokens).parse_program().unwrap();
-        super::typeck::check_program(&functions).unwrap();
-        let wat = super::codegen::to_wat(&functions[0]).unwrap();
+        let locals = super::typeck::check_program(&functions).unwrap();
+        let wat = super::codegen::to_wat(&functions[0], &locals[0]).unwrap();
         assert_eq!(super::run(&wat, "area", &[6, 7], Host::default()).unwrap(), 43);
     }
 
@@ -391,8 +425,8 @@ mod tests {
 
     fn compile(src: &str) -> String {
         let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap();
-        super::typeck::check_program(&functions).unwrap();
-        super::codegen::to_wat(&functions[0]).unwrap()
+        let locals = super::typeck::check_program(&functions).unwrap();
+        super::codegen::to_wat(&functions[0], &locals[0]).unwrap()
     }
 
     fn call<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(wat: &str, name: &str, args: P) -> R {
@@ -494,6 +528,21 @@ mod tests {
         assert_eq!(call::<i64, i64>(&wat, "f", 3), 3);
     } 
     #[test]
+    fn text_type_rules() {
+        assert!(check_source("fn f(t: Text) -> Text:\n    return t + \"!\"\n").is_ok());
+        assert!(check_source("fn f(t: Text) -> Bool:\n    return t == \"a\"\n").is_ok());
+        assert!(check_source("fn f(t: Text) -> Int:\n    print(t)\n    return len(t)\n").is_ok()); // print needs no key
+        assert!(check_source("fn f(t: Text) -> Text:\n    return t + 1\n").is_err());
+        assert!(check_source("fn f(t: Text) -> Bool:\n    return t < \"a\"\n").is_err());
+        assert!(check_source("fn f(t: Text) -> Text:\n    return t - t\n").is_err());
+        assert!(check_source("fn f(t: Text) -> Int:\n    let x = print(t)\n    return 0\n").is_err());
+        assert!(check_source("fn f(t: Text) -> Int:\n    t\n    return 0\n").is_err());
+        assert!(check_source("fn f(t: Text) -> Int uses File:\n    return read(t)\n").is_err()); // Text is not a key
+        assert!(check_source("fn f() -> Text:\n    return \"open\n").is_err());
+        assert!(check_source("fn f() -> Text:\n    return \"bad \\q\"\n").is_err());
+    }
+
+    #[test]
     fn errors_say_which_line() {
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return y\n").unwrap_err();
         assert_eq!(err, "line 3: unknown name 'y'");
@@ -536,7 +585,7 @@ mod tests {
 
     /// Runs every examples/*.sen. Header lines say what to check:
     /// `# expect: name(1, 2) = 3` compiles and runs it; `# reject: text` needs an error containing text,
-    /// from the type checker or from running `main`.
+    /// from the type checker or from running `main`; `# prints: line` lines are what running `main` prints.
     #[test]
     fn examples_behave_as_their_headers_say() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
@@ -569,7 +618,13 @@ mod tests {
                     checks += 1;
                 }
             }
-            assert!(checks > 0, "{file} has no # expect: or # reject: line");
+            let prints: Vec<&str> = src.lines().filter_map(|l| l.strip_prefix("# prints:")).map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+            if !prints.is_empty() {
+                let (_, out) = compile_and_run_output(&src, "main", &[], host()).unwrap_or_else(|e| panic!("{file}: {e}"));
+                assert_eq!(out.lines().collect::<Vec<_>>(), prints, "{file}: printed output");
+                checks += 1;
+            }
+            assert!(checks > 0, "{file} has no # expect:, # reject: or # prints: line");
             checked += 1;
         }
         assert!(checked > 0, "no examples found");

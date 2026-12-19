@@ -19,6 +19,7 @@ fn add(a: Int, b: Int) -> Int:
 |------|---------|-------------|
 | `Int` | 64-bit signed integer | `i64` |
 | `Bool` | `true` or `false` | `i32` |
+| `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -39,6 +40,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
   - A name must be declared before it is used, and can't be declared twice in the same function, even in different branches.
   - A `let` inside an `if` branch is not visible after that branch.
 - `if cond:` … optionally followed by `else:` …. The condition must be `Bool`.
+- A call on its own line, like `print(t)`. Any value it returns is dropped. Nothing else may stand alone.
 
 ## Expressions
 
@@ -46,6 +48,27 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `+ - * /` on `Int`, with the usual precedence. Division by zero is a runtime trap.
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
 - Calls: `f(a, b)`.
+
+## Text
+
+- Literals: `"hello"`. Escapes: `\n`, `\"` and `\\`. Any other backslash is an error.
+- `a + b` joins two Texts. `a == b` and `a != b` compare them byte by byte. `<`, `-` and the rest are Int-only.
+- `len(t)` gives the length in bytes, as an `Int`.
+- `print(t)` writes `t` and a newline to the host's output. It needs no key, because the output goes only to the host, which decides what to do with it.
+- `Text` can be a parameter, return or `let` type.
+
+At runtime a Text is an `i32` pointer to `[len: i32][bytes]` in the module's memory. Literals live in a data segment; joined Texts come from a bump allocator that never frees.
+
+```
+fn greet(name: Text) -> Text:
+    return "hello, " + name
+
+fn main() -> Int:
+    print(greet("world"))
+    return len("hello world")
+```
+
+`main()` prints `hello, world` and returns 11.
 
 ## Permission keys
 
@@ -88,4 +111,4 @@ fn fact(n: Int) -> Int:
 
 `fact(10)` returns 3628800.
 
-More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`.
+More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), `# prints: line` gives one line that running `main` must print (in order, one header per line), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`.

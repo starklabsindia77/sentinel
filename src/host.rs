@@ -10,6 +10,8 @@ use wasmtime::{Caller, Error, Linker};
 pub struct Host {
     /// The one file a File key may read; `None` means no File key is issued.
     pub file: Option<PathBuf>,
+    /// Everything the program printed, one line per `print`.
+    pub out: String,
     keys: Vec<Key>,
 }
 
@@ -26,7 +28,7 @@ pub const WARDEN: i32 = 0;
 
 impl Host {
     pub fn allowing_file(path: impl Into<PathBuf>) -> Host {
-        Host { file: Some(path.into()), keys: Vec::new() }
+        Host { file: Some(path.into()), ..Host::default() }
     }
 
     /// Called once before running: issue main's Warden.
@@ -54,6 +56,19 @@ impl Host {
     }
 }
 
+fn memory(c: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, Error> {
+    c.get_export("rt.memory").and_then(|e| e.into_memory()).ok_or_else(|| Error::msg("module exports no memory"))
+}
+
+/// The bytes of the Text at `ptr` (`[len: i32][bytes]`), checked against the memory's bounds.
+fn text_at(c: &mut Caller<'_, Host>, ptr: i32) -> Result<Vec<u8>, Error> {
+    let data = memory(c)?.data(&*c);
+    let start = ptr as u32 as usize;
+    let bad = || Error::msg(format!("{} is not a Text in memory", ptr));
+    let len = u32::from_le_bytes(data.get(start..start + 4).ok_or_else(bad)?.try_into()?) as usize;
+    Ok(data.get(start + 4..start + 4 + len).ok_or_else(bad)?.to_vec())
+}
+
 /// The module every compiled program imports from; codegen emits matching imports.
 pub const IMPORTS: &str = "sentinel";
 
@@ -76,6 +91,14 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
                 .map_err(|e| Error::msg(format!("read {}: {}", path.display(), e))),
             _ => Err(Error::msg(format!("handle {} is not a File key", key))),
         }
+    })?;
+    // print needs no key: it writes only to the host's own output buffer.
+    linker.func_wrap(IMPORTS, "print", |mut c: Caller<'_, Host>, text: i32| -> Result<(), Error> {
+        let bytes = text_at(&mut c, text)?;
+        let out = &mut c.data_mut().out;
+        out.push_str(&String::from_utf8_lossy(&bytes));
+        out.push('\n');
+        Ok(())
     })?;
     linker.func_wrap(IMPORTS, "fetch", |_: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
         Err(Error::msg(format!("handle {} is not a Net key", key)))

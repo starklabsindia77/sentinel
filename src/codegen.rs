@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use crate::parser::{Expr, Function, Stmt, StmtKind};
 
 use crate::host::{IMPORTS, WARDEN};
 
-// Key builtins become host imports: (name, wasm params, wasm result). Keys are i32 handles.
-const BUILTINS: [(&str, &str, &str); 8] = [
+// Key builtins and print become host imports: (name, wasm params, wasm result or "" for none).
+// Keys are i32 handles; Text is an i32 pointer.
+const BUILTINS: [(&str, &str, &str); 9] = [
     ("read", "i32", "i64"),
     ("fetch", "i32", "i64"),
     ("now", "i32", "i64"),
@@ -12,28 +15,157 @@ const BUILTINS: [(&str, &str, &str); 8] = [
     ("net_key", "i32", "i32"),
     ("clock_key", "i32", "i32"),
     ("random_key", "i32", "i32"),
+    ("print", "i32", ""),
 ];
 
-pub fn to_wat(function: &Function) -> Result<String, String> {
-    module_to_wat(std::slice::from_ref(function))
+/// Helpers every module carries. Names hold a `.`, which Sentinel names can't, so they never clash.
+/// A Text is a pointer to `[len: i32][bytes]` in linear memory.
+// shortcut: memory is a bump allocator that never frees; add freeing (or a GC) once programs run long.
+const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
+    global.get $rt.heap
+    local.set $p
+    global.get $rt.heap
+    local.get $n
+    i32.add
+    global.set $rt.heap
+    block
+      loop
+        global.get $rt.heap
+        memory.size
+        i32.const 16
+        i32.shl
+        i32.le_u
+        br_if 1
+        i32.const 1
+        memory.grow
+        i32.const -1
+        i32.eq
+        if
+          unreachable
+        end
+        br 0
+      end
+    end
+    local.get $p)
+  (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
+    local.get $a
+    i32.load
+    local.set $la
+    local.get $b
+    i32.load
+    local.set $lb
+    local.get $la
+    local.get $lb
+    i32.add
+    i32.const 4
+    i32.add
+    call $rt.alloc
+    local.set $p
+    local.get $p
+    local.get $la
+    local.get $lb
+    i32.add
+    i32.store
+    local.get $p
+    i32.const 4
+    i32.add
+    local.get $a
+    i32.const 4
+    i32.add
+    local.get $la
+    memory.copy
+    local.get $p
+    i32.const 4
+    i32.add
+    local.get $la
+    i32.add
+    local.get $b
+    i32.const 4
+    i32.add
+    local.get $lb
+    memory.copy
+    local.get $p)
+  (func $rt.text_eq (param $a i32) (param $b i32) (result i32) (local $i i32) (local $n i32)
+    local.get $a
+    i32.load
+    local.tee $n
+    local.get $b
+    i32.load
+    i32.ne
+    if
+      i32.const 0
+      return
+    end
+    block
+      loop
+        local.get $i
+        local.get $n
+        i32.ge_u
+        br_if 1
+        local.get $a
+        local.get $i
+        i32.add
+        i32.load8_u offset=4
+        local.get $b
+        local.get $i
+        i32.add
+        i32.load8_u offset=4
+        i32.ne
+        if
+          i32.const 0
+          return
+        end
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br 0
+      end
+    end
+    i32.const 1)
+"#;
+
+/// What emitting a function needs: every function (for calls), this function's
+/// local types from the type checker, and the static data that string literals go into.
+struct Cx<'a> {
+    functions: &'a [Function],
+    locals: &'a HashMap<String, String>,
+    data: &'a mut Vec<u8>,
+}
+
+pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<String, String> {
+    module_to_wat(std::slice::from_ref(function), std::slice::from_ref(locals))
 }
 
 /// One module holding every function, each exported under its own name.
-pub fn module_to_wat(functions: &[Function]) -> Result<String, String> {
+/// `locals` is the type checker's output, one map per function.
+pub fn module_to_wat(functions: &[Function], locals: &[HashMap<String, String>]) -> Result<String, String> {
     let mut module = String::from("(module\n");
     for (name, param, result) in BUILTINS {
+        let result = if result.is_empty() { String::new() } else { format!(" (result {result})") };
         module.push_str(&format!(
-            "  (import \"{IMPORTS}\" \"{name}\" (func ${name} (param {param}) (result {result})))\n"
+            "  (import \"{IMPORTS}\" \"{name}\" (func ${name} (param {param}){result}))\n"
         ));
     }
-    for function in functions {
-        module.push_str(&emit_function(function, functions)?);
+    let mut data = Vec::new();
+    let mut funcs = String::new();
+    for (function, locals) in functions.iter().zip(locals) {
+        funcs.push_str(&emit_function(function, &mut Cx { functions, locals, data: &mut data })?);
     }
+    let pages = data.len() / 65536 + 1;
+    module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
+    module.push_str(&format!("  (global $rt.heap (mut i32) (i32.const {}))\n", data.len()));
+    if !data.is_empty() {
+        let bytes: String = data.iter().map(|b| format!("\\{:02x}", b)).collect();
+        module.push_str(&format!("  (data (i32.const 0) \"{bytes}\")\n"));
+    }
+    module.push_str(RUNTIME);
+    module.push_str(&funcs);
     module.push_str(")\n");
     Ok(module)
 }
 
-fn emit_function(function: &Function, functions: &[Function]) -> Result<String, String> {
+fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
     let mut params = String::new();
     let mut locals = String::new();
     let mut body = String::new();
@@ -53,7 +185,7 @@ fn emit_function(function: &Function, functions: &[Function]) -> Result<String, 
         None => String::new(),
     };
 
-    emit_block(&function.body, function, functions, &mut locals, &mut body)?;
+    emit_block(&function.body, cx, &mut locals, &mut body)?;
     // Wasm cannot see that every path returned (the type checker guarantees it), so
     // mark the fall-through after an if/else as unreachable to satisfy validation.
     if function.return_type.is_some() {
@@ -74,77 +206,104 @@ fn emit_function(function: &Function, functions: &[Function]) -> Result<String, 
 fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     match ty {
         "Int" => Ok("i64"),
-        "Bool" => Ok("i32"),
+        "Bool" | "Text" => Ok("i32"),
         "File" | "Net" | "Clock" | "Random" | "Warden" => Ok("i32"),
         other => Err(other),
     }
 }
 
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
-fn emit_block(stmts: &[Stmt], function: &Function, functions: &[Function], locals: &mut String, out: &mut String) -> Result<(), String> {
+fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String) -> Result<(), String> {
     for stmt in stmts {
         match &stmt.kind {
-            StmtKind::Let { name, ty, value } => {
-                let wasm_ty = match ty.as_deref() {
-                    Some(t) => wasm_type(t).map_err(|t| format!("let '{}': type {} is not compiled yet", name, t))?,
-                    None => guess_type(value, function, functions),
-                };
+            StmtKind::Let { name, value, .. } => {
+                let ty = &cx.locals[name];
+                let wasm_ty = wasm_type(ty).map_err(|t| format!("let '{}': type {} is not compiled yet", name, t))?;
                 locals.push_str(&format!(" (local ${} {})", name, wasm_ty));
-                emit_expr(value, functions, out)?;
+                emit_expr(value, cx, out)?;
                 out.push_str(&format!("local.set ${}\n    ", name));
             }
             StmtKind::Return(expr) => {
-                emit_expr(expr, functions, out)?;
+                emit_expr(expr, cx, out)?;
                 out.push_str("return\n    ");
             }
             StmtKind::If { cond, then_body, else_body } => {
-                emit_expr(cond, functions, out)?;
+                emit_expr(cond, cx, out)?;
                 out.push_str("if\n    ");
-                emit_block(then_body, function, functions, locals, out)?;
+                emit_block(then_body, cx, locals, out)?;
                 out.push_str("else\n    ");
-                emit_block(else_body, function, functions, locals, out)?;
+                emit_block(else_body, cx, locals, out)?;
                 out.push_str("end\n    ");
+            }
+            StmtKind::Expr(expr) => {
+                emit_expr(expr, cx, out)?;
+                let returns_nothing = match expr {
+                    Expr::Call { name, .. } => match cx.functions.iter().find(|f| &f.name == name) {
+                        Some(f) => f.return_type.is_none(),
+                        None => BUILTINS.iter().any(|b| b.0 == name && b.2.is_empty()),
+                    },
+                    _ => false,
+                };
+                if !returns_nothing {
+                    out.push_str("drop\n    ");
+                }
             }
         }
     }
     Ok(())
 }
 
-// shortcut: an unannotated let's type is guessed from the value's shape; a let copied from another
-// unannotated Bool or key let still guesses i64 and fails wasm validation. Upgrade: pass types from typeck.
-fn guess_type(value: &Expr, function: &Function, functions: &[Function]) -> &'static str {
-    let named = |ty: &str| wasm_type(ty).unwrap_or("i64");
-    match value {
-        Expr::Bool(_) | Expr::Compare { .. } => "i32",
-        Expr::Var(name) => function.params.iter().find(|p| &p.name == name).map_or("i64", |p| named(&p.ty)),
-        Expr::Call { name, .. } => match functions.iter().find(|f| &f.name == name) {
-            Some(f) => f.return_type.as_deref().map_or("i64", named),
-            None => BUILTINS.iter().find(|b| b.0 == name).map_or("i64", |b| b.2),
+/// The wasm type of a checked expression. `+`, `==` and `!=` only ever see Int or Text,
+/// so for them i32 means Text.
+fn expr_wasm_type(expr: &Expr, cx: &Cx) -> &'static str {
+    let named = |ty: &str| wasm_type(ty).unwrap_or("i32");
+    match expr {
+        Expr::Int(_) => "i64",
+        Expr::Binary { left, .. } => expr_wasm_type(left, cx),
+        Expr::Var(name) => named(&cx.locals[name]),
+        Expr::Call { name, .. } => match cx.functions.iter().find(|f| &f.name == name) {
+            Some(f) => f.return_type.as_deref().map_or("i32", named),
+            None if name == "len" => "i64",
+            None => BUILTINS.iter().find(|b| b.0 == name).map_or("i32", |b| b.2),
         },
-        _ => "i64",
+        Expr::Bool(_) | Expr::Compare { .. } | Expr::Str(_) => "i32",
     }
 }
 
-fn emit_expr(expr: &Expr, functions: &[Function], out: &mut String) -> Result<(), String> {
+fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
     match expr {
         Expr::Int(n) => out.push_str(&format!("i64.const {}\n    ", n)),
         Expr::Bool(b) => out.push_str(&format!("i32.const {}\n    ", *b as i32)),
+        Expr::Str(text) => {
+            // A literal is laid out once in the static data, as `[len][bytes]`.
+            out.push_str(&format!("i32.const {}\n    ", cx.data.len()));
+            cx.data.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            cx.data.extend_from_slice(text.as_bytes());
+        }
         Expr::Var(name) => out.push_str(&format!("local.get ${}\n    ", name)),
+        Expr::Call { name, args } if name == "len" => {
+            emit_expr(&args[0], cx, out)?;
+            out.push_str("i32.load\n    i64.extend_i32_u\n    ");
+        }
         Expr::Call { name, args } => {
             // A user function's Warden parameter is not a wasm parameter, so its argument is not pushed.
+            let functions = cx.functions;
             let callee = functions.iter().find(|f| &f.name == name);
             for (index, arg) in args.iter().enumerate() {
                 if callee.is_some_and(|f| f.params.get(index).is_some_and(|p| p.ty == "Warden")) {
                     continue;
                 }
-                emit_expr(arg, functions, out)?;
+                emit_expr(arg, cx, out)?;
             }
             out.push_str(&format!("call ${}\n    ", name));
         }
         Expr::Compare { op, left, right } => {
-            emit_expr(left, functions, out)?;
-            emit_expr(right, functions, out)?;
+            let text = expr_wasm_type(left, cx) == "i32";
+            emit_expr(left, cx, out)?;
+            emit_expr(right, cx, out)?;
             let instr = match op.as_str() {
+                "==" if text => "call $rt.text_eq",
+                "!=" if text => "call $rt.text_eq\n    i32.eqz",
                 "==" => "i64.eq",
                 "!=" => "i64.ne",
                 "<" => "i64.lt_s",
@@ -157,9 +316,11 @@ fn emit_expr(expr: &Expr, functions: &[Function], out: &mut String) -> Result<()
             out.push_str("\n    ");
         }
         Expr::Binary { op, left, right } => {
-            emit_expr(left, functions, out)?;
-            emit_expr(right, functions, out)?;
+            let text = expr_wasm_type(left, cx) == "i32";
+            emit_expr(left, cx, out)?;
+            emit_expr(right, cx, out)?;
             let instr = match *op {
+                '+' if text => "call $rt.text_join",
                 '+' => "i64.add",
                 '-' => "i64.sub",
                 '*' => "i64.mul",

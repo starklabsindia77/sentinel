@@ -27,12 +27,15 @@ pub enum StmtKind {
     Let { name: String, ty: Option<String>, value: Expr },
     Return(Expr),
     If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    /// A call on its own line, like `print(t)`; any value it returns is dropped.
+    Expr(Expr),
 }
 
 #[derive(Debug)]
 pub enum Expr {
     Int(i64),
     Bool(bool),
+    Str(String),
     Var(String),
     Binary { op: char, left: Box<Expr>, right: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
@@ -198,10 +201,15 @@ impl Parser {
             self.expect(Token::Newline)?;
             return Ok(StmtKind::Let { name, ty, value });
         }
-        self.expect(Token::Keyword("return".to_string()))?;
+        if self.peek() == Some(&Token::Keyword("return".to_string())) {
+            self.pos += 1;
+            let value = self.parse_expr()?;
+            self.expect(Token::Newline)?;
+            return Ok(StmtKind::Return(value));
+        }
         let value = self.parse_expr()?;
         self.expect(Token::Newline)?;
-        Ok(StmtKind::Return(value))
+        Ok(StmtKind::Expr(value))
     }
 
     // Comparisons bind looser than + and -, and do not chain.
@@ -250,6 +258,11 @@ impl Parser {
                 let n = *n;
                 self.pos += 1;
                 Ok(Expr::Int(n))
+            }
+            Some(Token::Str(text)) => {
+                let text = text.clone();
+                self.pos += 1;
+                Ok(Expr::Str(text))
             }
             Some(Token::Keyword(word)) if word == "true" || word == "false" => {
                 let value = word == "true";

@@ -6,6 +6,7 @@ use crate::parser::{Expr, Function, Stmt, StmtKind};
 enum Type {
     Int,
     Bool,
+    Text,
     Warden,
     File,
     Net,
@@ -23,6 +24,7 @@ fn type_from_name(name: &str) -> Result<Type, String> {
     match name {
         "Int" => Ok(Type::Int),
         "Bool" => Ok(Type::Bool),
+        "Text" => Ok(Type::Text),
         "Warden" => Ok(Type::Warden),
         "File" => Ok(Type::File),
         "Net" => Ok(Type::Net),
@@ -33,26 +35,32 @@ fn type_from_name(name: &str) -> Result<Type, String> {
 }
 
 struct Builtin {
-    needs: Type,
+    needs: Option<Type>,
     params: Vec<Type>,
-    returns: Type,
+    returns: Option<Type>,
 }
 
 fn builtin(name: &str) -> Option<Builtin> {
+    let key = |needs: Type, param: Type, returns: Type| Some(Builtin { needs: Some(needs), params: vec![param], returns: Some(returns) });
     match name {
-        "read" => Some(Builtin { needs: Type::File, params: vec![Type::File], returns: Type::Int }),
-        "fetch" => Some(Builtin { needs: Type::Net, params: vec![Type::Net], returns: Type::Int }),
-        "now" => Some(Builtin { needs: Type::Clock, params: vec![Type::Clock], returns: Type::Int }),
-        "roll" => Some(Builtin { needs: Type::Random, params: vec![Type::Random], returns: Type::Int }),
-        "file_key" => Some(Builtin { needs: Type::File, params: vec![Type::Warden], returns: Type::File }),
-        "net_key" => Some(Builtin { needs: Type::Net, params: vec![Type::Warden], returns: Type::Net }),
-        "clock_key" => Some(Builtin { needs: Type::Clock, params: vec![Type::Warden], returns: Type::Clock }),
-        "random_key" => Some(Builtin { needs: Type::Random, params: vec![Type::Warden], returns: Type::Random }),
+        // print needs no key: its output goes only to the host.
+        "print" => Some(Builtin { needs: None, params: vec![Type::Text], returns: None }),
+        "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
+        "read" => key(Type::File, Type::File, Type::Int),
+        "fetch" => key(Type::Net, Type::Net, Type::Int),
+        "now" => key(Type::Clock, Type::Clock, Type::Int),
+        "roll" => key(Type::Random, Type::Random, Type::Int),
+        "file_key" => key(Type::File, Type::Warden, Type::File),
+        "net_key" => key(Type::Net, Type::Warden, Type::Net),
+        "clock_key" => key(Type::Clock, Type::Warden, Type::Clock),
+        "random_key" => key(Type::Random, Type::Warden, Type::Random),
         _ => None,
     }
 }
 
-pub fn check_program(functions: &[Function]) -> Result<(), String> {
+/// On success, gives each function's parameter and local types by name (names are unique per function),
+/// so codegen can pick wasm types and instructions.
+pub fn check_program(functions: &[Function]) -> Result<Vec<HashMap<String, String>>, String> {
     let mut table: HashMap<&str, &Function> = HashMap::new();
     for function in functions {
         if builtin(&function.name).is_some() {
@@ -66,13 +74,10 @@ pub fn check_program(functions: &[Function]) -> Result<(), String> {
         }
     }
 
-    for function in functions {
-        check_function(function, &table)?;
-    }
-    Ok(())
+    functions.iter().map(|function| check_function(function, &table)).collect()
 }
 
-fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Result<(), String> {
+fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Result<HashMap<String, String>, String> {
     // Signature errors point at the `fn` line; body errors at their own statement.
     let at = |e: String| format!("line {}: {}", function.line, e);
     let mut uses: Vec<Type> = Vec::new();
@@ -103,7 +108,7 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
         None => None,
     };
 
-    let mut declared: std::collections::HashSet<String> = scope.keys().cloned().collect();
+    let mut declared = scope.clone();
     let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)?;
     if return_type.is_some() && !always_returns {
         return Err(at(format!(
@@ -112,17 +117,17 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
         )));
     }
 
-    Ok(())
+    Ok(declared.into_iter().map(|(name, ty)| (name, format!("{:?}", ty))).collect())
 }
 
 /// Checks a block and reports whether every path through it returns.
 /// `scope` is what this block can see (a `let` inside an if branch ends with the branch);
-/// `declared` is every name in the function, since wasm locals are function-wide and can't repeat.
+/// `declared` is every name in the function with its type, since wasm locals are function-wide and can't repeat.
 fn check_block(
     body: &[Stmt],
     return_type: Option<Type>,
     mut scope: HashMap<String, Type>,
-    declared: &mut std::collections::HashSet<String>,
+    declared: &mut HashMap<String, Type>,
     uses: &[Type],
     table: &HashMap<&str, &Function>,
 ) -> Result<bool, String> {
@@ -142,7 +147,7 @@ fn check_block(
                         )));
                     }
                 }
-                if !declared.insert(name.clone()) {
+                if declared.insert(name.clone(), found).is_some() {
                     return Err(at(format!("'{}' is already declared", name)));
                 }
                 scope.insert(name.clone(), found);
@@ -174,6 +179,12 @@ fn check_block(
                     always_returns = true;
                 }
             }
+            StmtKind::Expr(expr) => match expr {
+                Expr::Call { name, args } => {
+                    call_type(name, args, &scope, uses, table).map_err(at)?;
+                }
+                _ => return Err(at("only a call can stand on its own line".to_string())),
+            },
         }
     }
     Ok(always_returns)
@@ -188,10 +199,12 @@ fn type_of(
     match expr {
         Expr::Int(_) => Ok(Type::Int),
         Expr::Bool(_) => Ok(Type::Bool),
+        Expr::Str(_) => Ok(Type::Text),
         Expr::Compare { op, left, right } => {
             let left_type = type_of(left, scope, uses, table)?;
             let right_type = type_of(right, scope, uses, table)?;
-            if left_type != Type::Int || right_type != Type::Int {
+            let text_eq = left_type == Type::Text && right_type == Type::Text && (op == "==" || op == "!=");
+            if !text_eq && (left_type != Type::Int || right_type != Type::Int) {
                 return Err(format!("operator '{}' needs Int operands", op));
             }
             Ok(Type::Bool)
@@ -203,56 +216,63 @@ fn type_of(
         Expr::Binary { op, left, right } => {
             let left_type = type_of(left, scope, uses, table)?;
             let right_type = type_of(right, scope, uses, table)?;
+            if *op == '+' && left_type == Type::Text && right_type == Type::Text {
+                return Ok(Type::Text);
+            }
             if left_type != Type::Int || right_type != Type::Int {
                 return Err(format!("operator '{}' needs Int operands", op));
             }
             Ok(Type::Int)
         }
-        Expr::Call { name, args } => {
-            if let Some(call) = builtin(name) {
-                if !uses.contains(&call.needs) {
-                    return Err(format!(
-                        "'{}' needs the {:?} key, which this function does not list in uses",
-                        name, call.needs
-                    ));
-                }
-                check_args(name, &call.params, args, scope, uses, table)?;
-                return Ok(call.returns);
-            }
+        Expr::Call { name, args } => call_type(name, args, scope, uses, table)?
+            .ok_or_else(|| format!("'{}' returns nothing, so it cannot be used as a value", name)),
+    }
+}
 
-            let callee = match table.get(name.as_str()) {
-                Some(callee) => *callee,
-                None => return Err(format!("unknown function '{}'", name)),
-            };
+/// The type a call returns, or None for one that returns nothing.
+fn call_type(
+    name: &str,
+    args: &[Expr],
+    scope: &HashMap<String, Type>,
+    uses: &[Type],
+    table: &HashMap<&str, &Function>,
+) -> Result<Option<Type>, String> {
+    if let Some(call) = builtin(name) {
+        if let Some(needs) = call.needs.filter(|needs| !uses.contains(needs)) {
+            return Err(format!(
+                "'{}' needs the {:?} key, which this function does not list in uses",
+                name, needs
+            ));
+        }
+        check_args(name, &call.params, args, scope, uses, table)?;
+        return Ok(call.returns);
+    }
 
-            for key_name in &callee.uses {
-                let key = type_from_name(key_name)?;
-                if !key.is_key() {
-                    return Err(format!("'{}' in uses is not a key type", key_name));
-                }
-                if !uses.contains(&key) {
-                    return Err(format!(
-                        "'{}' needs the {:?} key, which this function does not list in uses",
-                        name, key
-                    ));
-                }
-            }
+    let callee = match table.get(name) {
+        Some(callee) => *callee,
+        None => return Err(format!("unknown function '{}'", name)),
+    };
 
-            let mut param_types = Vec::new();
-            for param in &callee.params {
-                param_types.push(type_from_name(&param.ty)?);
-            }
-            check_args(name, &param_types, args, scope, uses, table)?;
-
-            match &callee.return_type {
-                Some(ret) => type_from_name(ret),
-                None => Err(format!(
-                    "'{}' returns nothing, so it cannot be used as a value",
-                    name
-                )),
-            }
+    for key_name in &callee.uses {
+        let key = type_from_name(key_name)?;
+        if !key.is_key() {
+            return Err(format!("'{}' in uses is not a key type", key_name));
+        }
+        if !uses.contains(&key) {
+            return Err(format!(
+                "'{}' needs the {:?} key, which this function does not list in uses",
+                name, key
+            ));
         }
     }
+
+    let mut param_types = Vec::new();
+    for param in &callee.params {
+        param_types.push(type_from_name(&param.ty)?);
+    }
+    check_args(name, &param_types, args, scope, uses, table)?;
+
+    callee.return_type.as_deref().map(type_from_name).transpose()
 }
 
 fn check_args(

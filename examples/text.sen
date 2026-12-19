@@ -1,0 +1,31 @@
+# Text: literals with \n, \" and \\ escapes, + to join, len, == and !=, and print (which needs no key).
+# expect: main() = 11
+# expect: doubled(17) = 262144
+# prints: hello, world
+# prints: say "hi" \ bye
+# prints: two
+# prints: lines
+# prints: same
+
+fn greet(name: Text) -> Text:
+    return "hello, " + name
+
+# Each call joins the text to itself, so memory has to grow past its first page.
+fn grow(t: Text, n: Int) -> Text:
+    if n == 0:
+        return t
+    return grow(t + t, n - 1)
+
+fn doubled(n: Int) -> Int:
+    return len(grow("ab", n))
+
+fn main() -> Int:
+    let g: Text = greet("world")
+    print(g)
+    print("say \"hi\" \\ bye")
+    print("two\nlines")
+    if g == "hello, world":
+        print("same")
+    if g != "hello":
+        return len("hello world")
+    return 0

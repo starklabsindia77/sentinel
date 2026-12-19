@@ -151,3 +151,44 @@ fn deep_nesting_is_an_error_not_a_crash() {
     let src = format!("fn main() -> Int:\n    return 1{}\n", " + 1".repeat(150));
     assert_eq!(crate::compile_and_run(&src, "main", &[]), Ok(151));
 }
+
+/// Programs that try to get or use a key they were not given must fail, at type check or in the host.
+#[test]
+fn key_bypass_attempts_are_rejected() {
+    let main_file = "fn main(warden: Warden) -> Int uses File:\n";
+    let cases: &[(&str, String)] = &[
+        ("expected File, found Int", format!("fn steal(f: File) -> Int uses File:\n    return 0\n\n{main_file}    return steal(0)\n")),
+        ("expected File, found Int", format!("{main_file}    let f: File = 1\n    return 0\n")),
+        ("needs Int operands", format!("{main_file}    let f = file_key(warden) + 1\n    return 0\n")),
+        ("needs Int operands", "fn main(warden: Warden) -> Bool uses File:\n    return file_key(warden) == file_key(warden)\n".into()),
+        ("expected Int, found File", format!("{main_file}    return file_key(warden)\n")),
+        ("expected Text, found File", format!("{main_file}    print(file_key(warden))\n    return 0\n")),
+        ("not 'File'", "fn main(warden: Warden) -> Result(File) uses File:\n    return ok(file_key(warden))\n".into()),
+        ("not 'Warden'", format!("fn h(r: Result(Warden)) -> Int uses File:\n    return 0\n\n{main_file}    return h(ok(warden))\n")),
+        ("not Warden", format!("{main_file}    match ok(warden):\n        ok(w):\n            return 0\n        err(e):\n            return 1\n")),
+        ("only 'main' may receive a Warden", "fn h(w: Warden) -> Int:\n    return 0\n\nfn main(warden: Warden) -> Int:\n    let w = warden\n    return h(w)\n".into()),
+        ("may not return a Warden", "fn h() -> Warden:\n    return h()\n\nfn g() -> Int uses File:\n    let f = file_key(h())\n    return 0\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("may not return a Warden", "fn main(warden: Warden) -> Warden:\n    return warden\n".into()),
+        ("not a key type", "fn h() -> Int uses Warden:\n    return 0\n\nfn main(warden: Warden) -> Int:\n    return h()\n".into()),
+        ("expected Warden, found Int", format!("fn h(warden: Int) -> Int uses File:\n    let f = file_key(warden)\n    return 0\n\n{main_file}    return h(0)\n")),
+        ("already declared", format!("{main_file}    let warden = 5\n    return 0\n")),
+        ("built-in name", "fn file_key(w: Int) -> Int:\n    return w\n\nfn main(warden: Warden) -> Int:\n    return file_key(3)\n".into()),
+        ("built-in name", format!("fn fetch(f: File) -> Int uses File:\n    return 7\n\n{main_file}    return fetch(file_key(warden))\n")),
+        ("defined twice", "fn main(warden: Warden) -> Int:\n    return 0\n\nfn main(warden: Warden) -> Int uses File:\n    return 1\n".into()),
+        ("expected Net, found File", "fn main(warden: Warden) -> Int uses File, Net:\n    return fetch(file_key(warden))\n".into()),
+        ("expected Clock, found Random", "fn main(warden: Warden) -> Int uses Clock, Random:\n    return now(random_key(warden))\n".into()),
+        // a key listed nowhere up a call chain or through recursion
+        ("needs the Net key", "fn c(n: Net) -> Int uses Net:\n    return fetch(n)\n\nfn b(n: Net) -> Int:\n    return c(n)\n\nfn main(warden: Warden) -> Int uses Net:\n    return b(net_key(warden))\n".into()),
+        ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f)\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
+        ("needs the File key", "fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n".into()),
+        // passes the type checker; the host still refuses Net
+        ("grants no Net access", "fn main(warden: Warden) -> Int uses Net:\n    return fetch(net_key(warden))\n".into()),
+    ];
+    for (want, src) in cases {
+        let err = check_source(src)
+            .err()
+            .or_else(|| crate::compile_and_run_with(src, "main", &[], Host::allowing_file("examples/notes.txt")).err())
+            .unwrap_or_else(|| panic!("should be rejected:\n{src}"));
+        assert!(err.contains(want), "error {err:?} does not mention {want:?} for:\n{src}");
+    }
+}

@@ -1,0 +1,9 @@
+# Keys are i32 handles inside wasm, but in Sentinel a key is its own type:
+# an Int can never stand in for one, so a plugin cannot guess handle numbers.
+# reject: line 9: argument 1 of 'steal': expected File, found Int
+
+fn steal(file: File) -> Int uses File:
+    return 0
+
+fn main(warden: Warden) -> Int uses File:
+    return steal(1)

@@ -142,6 +142,10 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
         Some(name) => Some(type_from_name(name).map_err(at)?),
         None => None,
     };
+    // A returned Warden would reach a caller other than main: the Warden only ever lives in main.
+    if return_type == Some(Type::Warden) {
+        return Err(at(format!("'{}' may not return a Warden", function.name)));
+    }
 
     let mut declared = scope.clone();
     let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)?;

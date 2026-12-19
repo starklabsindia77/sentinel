@@ -102,11 +102,13 @@ fn safe_div(a: Int, b: Int) -> Result(Int):
     return ok(a / b)
 ```
 
+Blocks and expressions may nest at most 200 deep (each `+`, `-`, `*` or `/` in a chain counts as one level); deeper programs are rejected with "nested more than 200 deep".
+
 ## Permission keys
 
-- `Warden` may only be a parameter of `main`. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.
+- `Warden` may only be a parameter of `main`, and no function may return one. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.
 - Using a key (`read(file)`, `fetch(net)`, `now(clock)`, `roll(random)`) or creating one requires that key in the function's `uses` list.
-- A caller must list every key its callees use. Keys can be passed down, but never invented. An `Int` is never a key.
+- A caller must list every key its callees use. Keys can be passed down, but never invented. An `Int` is never a key. `Result` cannot hold a key.
 
 ### At runtime
 

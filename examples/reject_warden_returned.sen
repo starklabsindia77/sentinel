@@ -1,0 +1,13 @@
+# The Warden lives only in main: no function may return one, so a helper
+# cannot get a Warden from a call and make keys of its own.
+# reject: line 5: 'leak' may not return a Warden
+
+fn leak() -> Warden:
+    return leak()
+
+fn helper() -> Int uses File:
+    let file = file_key(leak())
+    return 0
+
+fn main(warden: Warden) -> Int:
+    return 0

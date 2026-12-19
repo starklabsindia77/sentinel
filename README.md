@@ -131,3 +131,7 @@ The project hasn't had an outside security review yet. Treat it as a research pr
 - More than one `--allow-file`, or passing arguments to `main`
 - Freeing memory (Text and Result values are never freed)
 - Plain `/` still traps on zero; `examples/safe_div.sen` shows a `Result`-returning version
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

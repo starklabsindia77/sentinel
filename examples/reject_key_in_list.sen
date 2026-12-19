@@ -1,0 +1,6 @@
+# A key cannot be put in a list, the same way it can't go in a Result.
+# reject: line 5: a List can hold Int, Bool or Text, not File
+
+fn main(warden: Warden) -> Int uses File:
+    let keys = [file_key(warden)]
+    return 0

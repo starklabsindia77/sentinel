@@ -21,6 +21,7 @@ fn add(a: Int, b: Int) -> Int:
 | `Bool` | `true` or `false` | `i32` |
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
 | `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
+| `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -43,6 +44,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `if cond:` … optionally followed by `else:` …. The condition must be `Bool`.
 - A call on its own line, like `print(t)`. Any value it returns is dropped. Nothing else may stand alone.
 - `match r:` with an `ok(name):` arm and then an `err(name):` arm. See [Result](#result).
+- `for i in range(start, end):` … See [Loops](#loops).
 
 ## Expressions
 
@@ -103,6 +105,39 @@ fn safe_div(a: Int, b: Int) -> Result(Int):
 ```
 
 Blocks and expressions may nest at most 200 deep (each `+`, `-`, `*` or `/` in a chain counts as one level); deeper programs are rejected with "nested more than 200 deep".
+
+## Lists
+
+```
+let xs = [10, 20, 30]
+let names: List(Text) = ["a", "b"]
+let none: List(Int) = []
+return xs[len(xs) - 1]
+```
+
+- `List(Int)`, `List(Bool)` and `List(Text)` are the only list types. `List` is built in, like `Result`; there are no general generics.
+- A list can't hold a key or the Warden, a `Result`, or another list. `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
+- A literal's items must all have the same type. An empty `[]` needs a known type: give the `let` a type, return it, or pass it as an argument.
+- `len(xs)` gives the number of items as an `Int`, the same as `len` on `Text`.
+- `xs[i]` needs an `Int` index and gives the item's type.
+- **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
+- A list can't change after it is made: there is no assignment, append or item update. Lists have no `==`, `+` or `print`.
+- Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
+
+## Loops
+
+```
+for i in range(start, end):
+    body
+```
+
+- `i` counts up by 1 from `start` while `i < end`. If `end <= start` the body never runs.
+- Both bounds must be `Int`. They are read once, before the first pass, and there is no assignment, so nothing can change `i` or the end. The number of passes is fixed when the loop starts: `end - start`, or zero.
+- `range(start, end)` is the only kind of loop. There is no `while` and no `break`: every loop has a bound the compiler can see. `return` inside the body leaves the function.
+- `i` is visible only inside the body. Like a `let`, it can't reuse a name already declared in the function, and it isn't visible in its own bounds.
+- The body may run zero times, so a `return` inside a loop never counts as returning on every path. The function still needs a `return` after the loop.
+- Key rules are the same inside a loop as anywhere else.
+- With no assignment yet, a loop can't keep a running total. Use it for early returns and for calls like `print`, and use recursion to accumulate.
 
 ## Permission keys
 

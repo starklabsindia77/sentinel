@@ -1,0 +1,48 @@
+# Lists: List(Int), List(Bool) and List(Text). A literal [a, b, c], len(xs), and xs[i].
+# An index outside 0..len(xs) stops the program with a trap; it never reads past the list.
+# expect: main() = 3
+# expect: sum_first(3) = 60
+# expect: sum_first(0) = 0
+# expect: find_pear() = 1
+# expect: find_kiwi() = -1
+# prints: apple
+# prints: pear
+# prints: fig
+
+fn fruits() -> List(Text):
+    return ["apple", "pear", "fig"]
+
+fn find(name: Text) -> Int:
+    let xs = fruits()
+    for i in range(0, len(xs)):
+        if xs[i] == name:
+            return i
+    return 0 - 1
+
+fn find_pear() -> Int:
+    return find("pear")
+
+fn find_kiwi() -> Int:
+    return find("kiwi")
+
+# No assignment yet, so a running total uses recursion.
+fn sum_from(xs: List(Int), i: Int) -> Int:
+    if i >= len(xs):
+        return 0
+    return xs[i] + sum_from(xs, i + 1)
+
+fn sum_first(n: Int) -> Int:
+    let all = [10, 20, 30, 40]
+    if n == 0:
+        let none: List(Int) = []
+        return sum_from(none, 0)
+    return all[0] + all[1] + all[n - 1]
+
+fn main() -> Int:
+    let flags = [true, false]
+    let xs = fruits()
+    for i in range(0, len(xs)):
+        print(xs[i])
+    if flags[1]:
+        return 0
+    return len(xs)

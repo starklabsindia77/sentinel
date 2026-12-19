@@ -1,0 +1,30 @@
+# Bounded loops: `for i in range(start, end)` counts up from start while i < end.
+# Both bounds are read once, before the first pass, and nothing can change i, so every loop ends.
+# expect: main() = 8
+# expect: first_square_above(0) = 1
+# expect: first_square_above(10) = 4
+# expect: count_below(4) = 4
+# expect: count_below(0) = 0
+# prints: tick
+# prints: tick
+# prints: tick
+
+fn first_square_above(n: Int) -> Int:
+    for i in range(0, n + 2):
+        if i * i > n:
+            return i
+    return 0 - 1
+
+# No assignment yet, so a loop cannot keep a running total; recursion can.
+fn count_below(n: Int) -> Int:
+    if n <= 0:
+        return 0
+    return 1 + count_below(n - 1)
+
+fn main() -> Int:
+    for i in range(0, 3):
+        let label = "tick"
+        print(label)
+    for j in range(5, 2):
+        print("never")
+    return first_square_above(50)

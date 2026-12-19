@@ -141,6 +141,9 @@ fn deep_nesting_is_an_error_not_a_crash() {
         format!("fn main() -> Int:\n    return 1{}\n", " * 1".repeat(n)),
         format!("fn main() -> {}Int{}:\n    return 1\n", "Result(".repeat(n), ")".repeat(n)),
         format!("fn main() -> Int:\n    return {}1{}\n", "len(".repeat(n), ")".repeat(n)),
+        format!("fn main() -> Int:\n    return len({}1{})\n", "[".repeat(n), "]".repeat(n)),
+        format!("fn main() -> Int:\n    let xs = [1]\n    return xs{}\n", "[0]".repeat(n)),
+        format!("fn main() -> Int:\n{}return 1\n", (0..2_000).map(|d| format!("{}for i{d} in range(0, 1):\n", "    ".repeat(d + 1))).collect::<String>() + &"    ".repeat(2_001)),
         format!("fn main() -> Int:\n{}return 1\n", (0..2_000).map(|d| format!("{}if true:\n", "    ".repeat(d + 1))).collect::<String>() + &"    ".repeat(2_001)),
     ];
     for src in &cases {
@@ -181,6 +184,18 @@ fn key_bypass_attempts_are_rejected() {
         ("needs the Net key", "fn c(n: Net) -> Int uses Net:\n    return fetch(n)\n\nfn b(n: Net) -> Int:\n    return c(n)\n\nfn main(warden: Warden) -> Int uses Net:\n    return b(net_key(warden))\n".into()),
         ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f)\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n".into()),
+        // a key can't go in a List, by type, literal, or mixed in with Ints, and an item is never a key
+        ("List can hold Int, Bool or Text, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
+        ("List can hold Int, Bool or Text, not 'Warden'", "fn main(warden: Warden) -> List(Warden):\n    return [warden]\n".into()),
+        ("not File", format!("{main_file}    let l = [file_key(warden)]\n    return 0\n")),
+        ("not Warden", format!("{main_file}    let l = [warden]\n    return len(l)\n")),
+        ("must all be Int, found File", format!("{main_file}    let l = [1, file_key(warden)]\n    return 0\n")),
+        ("expected File, found Int", format!("{main_file}    let l = [3]\n    let t = read(l[0])\n    return 0\n")),
+        ("expected Text or a List, found File", format!("{main_file}    return len(file_key(warden))\n")),
+        ("only a List can be indexed, found File", format!("{main_file}    let f = file_key(warden)\n    return f[0]\n")),
+        // a key made or used inside a loop body still needs uses; a loop counter is never a key
+        ("needs the File key", "fn main(warden: Warden) -> Int:\n    for i in range(0, 2):\n        let f = file_key(warden)\n    return 0\n".into()),
+        ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i)\n    return 0\n")),
         // passes the type checker; the host still refuses Net
         ("grants no Net access", "fn main(warden: Warden) -> Int uses Net:\n    return fetch(net_key(warden))\n".into()),
     ];

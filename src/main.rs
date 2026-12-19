@@ -138,7 +138,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
         } else if c == '<' || c == '>' {
             tokens.push(Token::Compare(c.to_string()));
             i += 1;
-        } else if "():,=+-*/.".contains(c) {
+        } else if "():,=+-*/.[]".contains(c) {
             tokens.push(Token::Symbol(c));
             i += 1;
         } else {
@@ -150,7 +150,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "true" | "false")
 }
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
@@ -575,6 +575,60 @@ mod tests {
         // A match returns only if both arms do.
         assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            return v\n        err(e):\n            print(e)\n").is_err());
         assert!(ok("fn ok(a: Int) -> Int:\n    return a\n").is_err());
+    }
+
+    #[test]
+    fn for_loop_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        ok("fn f(n: Int) -> Int:\n    for i in range(0, n):\n        print(\"x\")\n    return n\n").unwrap();
+        // Bounds are Int; only range(start, end) is a loop; there is no while.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, true):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f(t: Text) -> Int:\n    for i in range(t, 3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    for i in count(3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    while true:\n        print(\"x\")\n    return 0\n").is_err());
+        // The counter is scoped to the body, unique in the function, and not visible in its own bounds.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, 3):\n        print(\"x\")\n    return i\n").is_err());
+        assert!(ok("fn f(i: Int) -> Int:\n    for i in range(0, 3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    for i in range(0, i):\n        print(\"x\")\n    return 0\n").is_err());
+        // A loop may run zero times, so a return inside it does not cover every path.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, 3):\n        return i\n").is_err());
+        // Key rules still apply inside the body.
+        assert!(ok("fn f(warden: Warden) -> Int:\n    for i in range(0, 3):\n        let k = file_key(warden)\n    return 0\n").is_err());
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        if i * 3 > 10:\n            return i\n    return 0 - 1\n", "f", &[0, 100]), Ok(4));
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        return i\n    return 0 - 1\n", "f", &[7, 7]), Ok(-1));
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        return i\n    return 0 - 1\n", "f", &[9223372036854775806, 9223372036854775807]), Ok(9223372036854775806));
+    }
+
+    #[test]
+    fn list_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        ok("fn f(xs: List(Text)) -> Text:\n    return xs[len(xs) - 1]\n").unwrap();
+        ok("fn f() -> List(Bool):\n    return []\n").unwrap();
+        ok("fn f() -> Int:\n    let xs: List(Int) = []\n    return len(xs)\n").unwrap();
+        // Items share one type, an empty list needs a known type, and indexes are Int.
+        assert!(ok("fn f() -> Int:\n    let xs = [1, true]\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    let xs = []\n    return 0\n").is_err());
+        assert!(ok("fn f(xs: List(Int)) -> Int:\n    return xs[true]\n").is_err());
+        assert!(ok("fn f(xs: List(Int)) -> Text:\n    return xs[0]\n").is_err());
+        assert!(ok("fn f(n: Int) -> Int:\n    return n[0]\n").is_err());
+        // No lists of lists or Results, no Results of lists, and no ==, + or print on a list.
+        assert!(ok("fn f(xs: List(List(Int))) -> Int:\n    return 0\n").is_err());
+        assert!(ok("fn f(xs: List(Result(Int))) -> Int:\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    let xs = [ok(1)]\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    let r = ok([1])\n    return 0\n").is_err());
+        assert!(ok("fn f(a: List(Int), b: List(Int)) -> Bool:\n    return a == b\n").is_err());
+        assert!(ok("fn f(a: List(Int)) -> Int:\n    let b = a + a\n    return 0\n").is_err());
+        assert!(ok("fn f(a: List(Text)) -> Int:\n    print(a)\n    return 0\n").is_err());
+        let src = "fn f(i: Int) -> Int:\n    let xs = [10, 20, 30]\n    return xs[i]\n";
+        assert_eq!(compile_and_run(src, "f", &[2]), Ok(30));
+        // Out of range on either side traps instead of reading next to the list.
+        for i in [3, -1, i64::MIN, 4294967296] {
+            let err = compile_and_run(src, "f", &[i]).unwrap_err();
+            assert!(err.contains("unreachable"), "index {i}: {err}");
+        }
+        let texts = "fn f(i: Int) -> Int:\n    let xs = [\"a\", \"bcd\"]\n    let flags = [false, true]\n    if flags[i]:\n        return len(xs[i])\n    return 0\n";
+        assert_eq!(compile_and_run(texts, "f", &[1]), Ok(3));
+        assert_eq!(compile_and_run(texts, "f", &[0]), Ok(0));
     }
 
     #[test]

@@ -8,6 +8,7 @@ enum Type {
     Bool,
     Text,
     Result(Payload),
+    List(Payload),
     Warden,
     File,
     Net,
@@ -15,7 +16,8 @@ enum Type {
     Random,
 }
 
-/// What a Result can hold when it is ok. Keys are left out, so a Result can't smuggle one.
+/// What a Result can hold when it is ok, and what a List can hold. Keys are left out,
+/// so neither can smuggle one.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Payload {
     Int,
@@ -58,14 +60,22 @@ fn type_from_name(name: &str) -> Result<Type, String> {
         "Net" => Ok(Type::Net),
         "Clock" => Ok(Type::Clock),
         "Random" => Ok(Type::Random),
-        other => match other.strip_prefix("Result(").and_then(|rest| rest.strip_suffix(')')) {
-            Some(inner) => type_from_name(inner)
-                .ok()
-                .and_then(Payload::of)
-                .map(Type::Result)
-                .ok_or_else(|| format!("Result can hold Int, Bool or Text, not '{}'", inner)),
-            None => Err(format!("unknown type '{}'", other)),
-        },
+        other => {
+            let inner = |prefix: &str| other.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(')'));
+            let payload = |what: &str, inner: &str| {
+                type_from_name(inner)
+                    .ok()
+                    .and_then(Payload::of)
+                    .ok_or_else(|| format!("{} can hold Int, Bool or Text, not '{}'", what, inner))
+            };
+            if let Some(inside) = inner("Result(") {
+                payload("Result", inside).map(Type::Result)
+            } else if let Some(inside) = inner("List(") {
+                payload("List", inside).map(Type::List)
+            } else {
+                Err(format!("unknown type '{}'", other))
+            }
+        }
     }
 }
 
@@ -238,6 +248,22 @@ fn check_block(
                     always_returns = true;
                 }
             }
+            StmtKind::For { var, start, end, body } => {
+                for bound in [start, end] {
+                    let found = type_of(bound, &scope, uses, table).map_err(at)?;
+                    if found != Type::Int {
+                        return Err(at(format!("range bounds must be Int, found {:?}", found)));
+                    }
+                }
+                // Like a match arm's name: visible only in the body, but unique in the function.
+                if declared.insert(var.clone(), Type::Int).is_some() {
+                    return Err(at(format!("'{}' is already declared", var)));
+                }
+                let mut loop_scope = scope.clone();
+                loop_scope.insert(var.clone(), Type::Int);
+                // The body may run zero times, so a return inside it never covers every path.
+                check_block(body, return_type, loop_scope, declared, uses, table)?;
+            }
             StmtKind::Expr(expr) => match expr {
                 Expr::Call { name, args } => {
                     call_type(name, args, &scope, uses, table).map_err(at)?;
@@ -285,6 +311,31 @@ fn type_of(
         }
         Expr::Call { name, args } => call_type(name, args, scope, uses, table)?
             .ok_or_else(|| format!("'{}' returns nothing, so it cannot be used as a value", name)),
+        Expr::List(items) => {
+            let first = match items.first() {
+                Some(item) => type_of(item, scope, uses, table)?,
+                None => return Err("an empty list [] needs a known type: return it, give the let a type, or pass it as an argument".to_string()),
+            };
+            let payload = Payload::of(first).ok_or_else(|| format!("a List can hold Int, Bool or Text, not {:?}", first))?;
+            for item in &items[1..] {
+                let found = type_of(item, scope, uses, table)?;
+                if found != first {
+                    return Err(format!("list items must all be {:?}, found {:?}", first, found));
+                }
+            }
+            Ok(Type::List(payload))
+        }
+        Expr::Index { list, index } => {
+            let payload = match type_of(list, scope, uses, table)? {
+                Type::List(payload) => payload,
+                other => return Err(format!("only a List can be indexed, found {:?}", other)),
+            };
+            let found = type_of(index, scope, uses, table)?;
+            if found != Type::Int {
+                return Err(format!("a list index must be Int, found {:?}", found));
+            }
+            Ok(payload.ty())
+        }
     }
 }
 
@@ -301,6 +352,7 @@ fn type_with(
             check_args(name, &[Type::Text], args, scope, uses, table)?;
             Ok(result)
         }
+        (Expr::List(items), Some(list @ Type::List(_))) if items.is_empty() => Ok(list),
         _ => type_of(expr, scope, uses, table),
     }
 }
@@ -325,6 +377,15 @@ fn call_type(
     }
     if name == "err" {
         return Err("err(...) needs a known Result type: return it, give the let a type, or pass it as an argument".to_string());
+    }
+    if name == "len" {
+        if args.len() != 1 {
+            return Err(format!("'len' takes 1 argument(s), got {}", args.len()));
+        }
+        return match type_of(&args[0], scope, uses, table)? {
+            Type::Text | Type::List(_) => Ok(Some(Type::Int)),
+            other => Err(format!("argument 1 of 'len': expected Text or a List, found {:?}", other)),
+        };
     }
     if let Some(call) = builtin(name) {
         if let Some(needs) = call.needs.filter(|needs| !uses.contains(needs)) {

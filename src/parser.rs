@@ -19,14 +19,17 @@ pub struct Param {
 pub enum Stmt {
     Let { name: String, ty: Option<String>, value: Expr },
     Return(Expr),
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
 }
 
 #[derive(Debug)]
 pub enum Expr {
     Int(i64),
+    Bool(bool),
     Var(String),
     Binary { op: char, left: Box<Expr>, right: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
+    Compare { op: String, left: Box<Expr>, right: Box<Expr> },
 }
 
 pub struct Parser {
@@ -102,22 +105,7 @@ impl Parser {
             }
         }
 
-        self.expect(Token::Symbol(':'))?;
-        self.expect(Token::Newline)?;
-        self.expect(Token::Indent)?;
-
-        let mut body = Vec::new();
-        loop {
-            if self.peek() == Some(&Token::Dedent) {
-                self.pos += 1;
-                break;
-            }
-            if self.peek().is_none() {
-                return Err("unexpected end of file inside function body".to_string());
-            }
-            body.push(self.parse_stmt()?);
-            self.expect(Token::Newline)?;
-        }
+        let body = self.parse_block()?;
 
         Ok(Function { name, params, return_type, uses, body })
     }
@@ -143,7 +131,37 @@ impl Parser {
         Ok(functions)
     }
 
+    // `: Newline Indent stmt* Dedent`
+    fn parse_block(&mut self) -> Result<Vec<Stmt>, String> {
+        self.expect(Token::Symbol(':'))?;
+        self.expect(Token::Newline)?;
+        self.expect(Token::Indent)?;
+        let mut body = Vec::new();
+        loop {
+            if self.peek() == Some(&Token::Dedent) {
+                self.pos += 1;
+                return Ok(body);
+            }
+            if self.peek().is_none() {
+                return Err("unexpected end of file inside a block".to_string());
+            }
+            body.push(self.parse_stmt()?);
+        }
+    }
+
     fn parse_stmt(&mut self) -> Result<Stmt, String> {
+        if self.peek() == Some(&Token::Keyword("if".to_string())) {
+            self.pos += 1;
+            let cond = self.parse_expr()?;
+            let then_body = self.parse_block()?;
+            let else_body = if self.peek() == Some(&Token::Keyword("else".to_string())) {
+                self.pos += 1;
+                self.parse_block()?
+            } else {
+                Vec::new()
+            };
+            return Ok(Stmt::If { cond, then_body, else_body });
+        }
         if self.peek() == Some(&Token::Keyword("let".to_string())) {
             self.pos += 1;
             let name = self.expect_ident()?;
@@ -154,13 +172,29 @@ impl Parser {
                 None
             };
             self.expect(Token::Symbol('='))?;
-            return Ok(Stmt::Let { name, ty, value: self.parse_expr()? });
+            let value = self.parse_expr()?;
+            self.expect(Token::Newline)?;
+            return Ok(Stmt::Let { name, ty, value });
         }
         self.expect(Token::Keyword("return".to_string()))?;
-        Ok(Stmt::Return(self.parse_expr()?))
+        let value = self.parse_expr()?;
+        self.expect(Token::Newline)?;
+        Ok(Stmt::Return(value))
     }
 
+    // Comparisons bind looser than + and -, and do not chain.
     fn parse_expr(&mut self) -> Result<Expr, String> {
+        let left = self.parse_sum()?;
+        if let Some(Token::Compare(op)) = self.peek() {
+            let op = op.clone();
+            self.pos += 1;
+            let right = self.parse_sum()?;
+            return Ok(Expr::Compare { op, left: Box::new(left), right: Box::new(right) });
+        }
+        Ok(left)
+    }
+
+    fn parse_sum(&mut self) -> Result<Expr, String> {
         let mut left = self.parse_term()?;
         loop {
             let op = match self.peek() {
@@ -194,6 +228,11 @@ impl Parser {
                 let n = *n;
                 self.pos += 1;
                 Ok(Expr::Int(n))
+            }
+            Some(Token::Keyword(word)) if word == "true" || word == "false" => {
+                let value = word == "true";
+                self.pos += 1;
+                Ok(Expr::Bool(value))
             }
             Some(Token::Ident(name)) => {
                 let name = name.clone();

@@ -17,11 +17,17 @@ Its main idea is **permission keys**. A Sentinel program can't touch files, the 
 - A caller must list every key its callees need.
 
 ```
-fn read_note(file: File) -> Int uses File:
+fn read_note(file: File) -> Result(Text) uses File:
     return read(file)
 
 fn main(warden: Warden) -> Int uses File:
-    return read_note(file_key(warden))
+    match read_note(file_key(warden)):
+        ok(text):
+            print(text)
+            return 0
+        err(e):
+            print("could not read: " + e)
+            return 1
 ```
 
 ## What the checker rejects
@@ -29,24 +35,24 @@ fn main(warden: Warden) -> Int uses File:
 Using a key that isn't listed in `uses`:
 
 ```
-fn peek(file: File) -> Int:
+fn peek(file: File) -> Result(Text):
     return read(file)
 ```
 
 Passing an `Int` where a key is needed:
 
 ```
-fn read_note(file: File) -> Int uses File:
+fn read_note(file: File) -> Result(Text) uses File:
     return read(file)
 
-fn main(warden: Warden) -> Int uses File:
+fn main(warden: Warden) -> Result(Text) uses File:
     return read_note(42)
 ```
 
 Receiving `Warden` anywhere but `main`:
 
 ```
-fn helper(warden: Warden) -> Int uses File:
+fn helper(warden: Warden) -> Result(Text) uses File:
     return read(file_key(warden))
 ```
 
@@ -60,7 +66,7 @@ fn main(warden: Warden) -> Int uses File:
     return ping(net_key(warden))
 ```
 
-The checker also rejects calls with the wrong number of arguments. Each example above is a test in `src/main.rs`.
+The checker also rejects calls with the wrong number of arguments. Each case above is covered by a test in `src/main.rs`.
 
 ## Running it
 
@@ -95,6 +101,16 @@ cargo test
 ```
 
 Every `examples/*.sen` is also a test: its header comments say what it should return, print, or be rejected with.
+
+### Security testing
+
+`cargo test` also tries to break the compiler and the keys:
+
+- **Stress tests:** seeded, reproducible mutations of the examples (byte flips, broken indentation, huge numbers, deep nesting). The compiler must end every input with a result or an error, never a panic or a hang.
+- **Key-bypass tests:** programs that try to forge a key from an `Int`, smuggle one through `let`, `Result` or calls, or use `Warden` outside `main`. Every attempt must be rejected by the type checker or refused by the host.
+- **Host boundary tests:** bad handles, bad Text pointers and lengths, and oversized allocations must give clean errors.
+
+The project hasn't had an outside security review yet. Treat it as a research prototype, not a sandbox to rely on.
 
 ## Layout
 

@@ -1,0 +1,8 @@
+# Functions calling each other.
+# expect: add_twice(3, 4) = 14
+
+fn double(a: Int) -> Int:
+    return a * 2
+
+fn add_twice(a: Int, b: Int) -> Int:
+    return double(a) + double(b)

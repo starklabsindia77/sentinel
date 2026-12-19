@@ -1,0 +1,5 @@
+# Using a File key without listing File in `uses` is rejected.
+# reject: File
+
+fn peek(file: File) -> Int:
+    return read(file)

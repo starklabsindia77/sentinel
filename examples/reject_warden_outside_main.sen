@@ -1,0 +1,5 @@
+# Only main may receive the Warden.
+# reject: Warden
+
+fn helper(warden: Warden) -> Int uses File:
+    return read(file_key(warden))

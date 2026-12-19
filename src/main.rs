@@ -28,8 +28,8 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
         let line_no = index + 1;
         let trimmed = line.trim_start_matches(' ');
 
-        // Blank lines do not change indentation.
-        if trimmed.is_empty() {
+        // Blank and comment-only lines do not change indentation.
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
 
@@ -72,7 +72,9 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
     while i < chars.len() {
         let c = chars[i];
 
-        if c == ' ' || c == '\t' {
+        if c == '#' {
+            break; // comment runs to end of line
+        } else if c == ' ' || c == '\t' {
             i += 1;
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
@@ -460,5 +462,38 @@ mod tests {
         let src = "fn div(a: Int, b: Int) -> Int:\n    return a / b\n";
         let err = compile_and_run(src, "div", &[1, 0]).unwrap_err();
         assert!(err.starts_with("runtime: "), "{}", err);
+    }
+
+    /// Runs every examples/*.sen. Header lines say what to check:
+    /// `# expect: name(1, 2) = 3` compiles and runs it; `# reject: text` needs an error containing text.
+    #[test]
+    fn examples_behave_as_their_headers_say() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "sen") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let file = path.file_name().unwrap().to_string_lossy();
+            let mut checks = 0;
+            for line in src.lines() {
+                if let Some(rest) = line.strip_prefix("# expect: ") {
+                    let (call, want) = rest.split_once(" = ").unwrap();
+                    let (name, args) = call.trim_end_matches(')').split_once('(').unwrap();
+                    let args: Vec<i64> = args.split(',').filter(|a| !a.trim().is_empty()).map(|a| a.trim().parse().unwrap()).collect();
+                    assert_eq!(compile_and_run(&src, name, &args), Ok(want.parse().unwrap()), "{file}: {rest}");
+                    checks += 1;
+                } else if let Some(text) = line.strip_prefix("# reject: ") {
+                    let err = check_source(&src).expect_err(&format!("{file} should be rejected"));
+                    assert!(err.contains(text), "{file}: error {err:?} does not mention {text:?}");
+                    checks += 1;
+                }
+            }
+            assert!(checks > 0, "{file} has no # expect: or # reject: line");
+            checked += 1;
+        }
+        assert!(checked > 0, "no examples found");
     }
 }

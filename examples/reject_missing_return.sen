@@ -1,0 +1,6 @@
+# Every path must return when a return type is declared.
+# reject: not every path returns
+
+fn sign(a: Int) -> Int:
+    if a > 0:
+        return 1

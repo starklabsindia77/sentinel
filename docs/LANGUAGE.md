@@ -4,7 +4,7 @@ This covers what the compiler accepts today. Each section says whether the featu
 
 ## Files and blocks
 
-A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. There are no comments yet.
+A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line.
 
 ```
 fn add(a: Int, b: Int) -> Int:
@@ -63,3 +63,5 @@ fn fact(n: Int) -> Int:
 ```
 
 `fact(10)` returns 3628800.
+
+More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`), and `cargo test` checks every one.

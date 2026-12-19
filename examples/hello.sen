@@ -1,0 +1,7 @@
+# The smallest program: main receives the Warden key and prints. print needs no key.
+# expect: main() = 0
+# prints: Hello from Sentinel
+
+fn main(warden: Warden) -> Int:
+    print("Hello from Sentinel")
+    return 0

@@ -8,6 +8,46 @@ Its main idea is **permission keys**. A Sentinel program can't touch files, the 
 
 > Status: early research prototype. Functions, `Int`, `Bool`, `Text`, `Result`, `let`, `if`/`else`, `match` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
+## Install
+
+Mac and Linux:
+
+```bash
+curl -LsSf https://github.com/starklabsindia77/sentinel/releases/latest/download/sentinel-installer.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/starklabsindia77/sentinel/releases/latest/download/sentinel-installer.ps1 | iex
+```
+
+Both put `sentinel` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on Windows). You don't need Rust. You can also download an archive for your system from the [Releases page](https://github.com/starklabsindia77/sentinel/releases). The binaries aren't code-signed yet, so Windows or macOS may warn about an unknown publisher.
+
+From source (needs [Rust](https://rustup.rs)):
+
+```bash
+cargo install --git https://github.com/starklabsindia77/sentinel
+```
+
+## Your first program
+
+Save this as `hello.sen`:
+
+```
+fn main(warden: Warden) -> Int:
+    print("Hello from Sentinel")
+    return 0
+```
+
+Run it:
+
+```bash
+sentinel run hello.sen
+```
+
+Every program starts at `main`, which receives the `Warden` key. `Warden` is a parameter, never part of `uses`. To let a program read a file, use the clock or use randomness, grant it on the command line (see [Running it](#running-it)). Network access is always refused.
+
 ## Permission keys
 
 - `Warden` is the one starting key. Only `main` may receive it, and it is the only way to create other keys.

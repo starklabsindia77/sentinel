@@ -3,6 +3,13 @@ name = "sentinel"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
+description = "A security-first programming language that compiles to WebAssembly"
+repository = "https://github.com/starklabsindia77/sentinel"
 
 [dependencies]
 wasmtime = "51.0.2"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

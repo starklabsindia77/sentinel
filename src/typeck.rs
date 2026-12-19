@@ -5,6 +5,7 @@ use crate::parser::{Expr, Function, Stmt};
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Type {
     Int,
+    Bool,
     Warden,
     File,
     Net,
@@ -21,6 +22,7 @@ impl Type {
 fn type_from_name(name: &str) -> Result<Type, String> {
     match name {
         "Int" => Ok(Type::Int),
+        "Bool" => Ok(Type::Bool),
         "Warden" => Ok(Type::Warden),
         "File" => Ok(Type::File),
         "Net" => Ok(Type::Net),
@@ -99,12 +101,30 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
         None => None,
     };
 
-    let mut saw_return = false;
-    for stmt in &function.body {
+    let always_returns = check_block(&function.body, return_type, &scope, &uses, table)?;
+    if return_type.is_some() && !always_returns {
+        return Err(format!(
+            "function '{}' declares a return type but not every path returns",
+            function.name
+        ));
+    }
+
+    Ok(())
+}
+
+/// Checks a block and reports whether every path through it returns.
+fn check_block(
+    body: &[Stmt],
+    return_type: Option<Type>,
+    scope: &HashMap<String, Type>,
+    uses: &[Type],
+    table: &HashMap<&str, &Function>,
+) -> Result<bool, String> {
+    let mut always_returns = false;
+    for stmt in body {
         match stmt {
             Stmt::Return(expr) => {
-                saw_return = true;
-                let found = type_of(expr, &scope, &uses, table)?;
+                let found = type_of(expr, scope, uses, table)?;
                 match return_type {
                     Some(expected) if expected == found => {}
                     Some(expected) => {
@@ -117,18 +137,22 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
                         return Err("function has no return type but returns a value".to_string());
                     }
                 }
+                always_returns = true;
+            }
+            Stmt::If { cond, then_body, else_body } => {
+                let found = type_of(cond, scope, uses, table)?;
+                if found != Type::Bool {
+                    return Err(format!("if condition must be Bool, found {:?}", found));
+                }
+                let then_returns = check_block(then_body, return_type, scope, uses, table)?;
+                let else_returns = check_block(else_body, return_type, scope, uses, table)?;
+                if then_returns && else_returns {
+                    always_returns = true;
+                }
             }
         }
     }
-
-    if return_type.is_some() && !saw_return {
-        return Err(format!(
-            "function '{}' declares a return type but never returns",
-            function.name
-        ));
-    }
-
-    Ok(())
+    Ok(always_returns)
 }
 
 fn type_of(
@@ -139,6 +163,15 @@ fn type_of(
 ) -> Result<Type, String> {
     match expr {
         Expr::Int(_) => Ok(Type::Int),
+        Expr::Bool(_) => Ok(Type::Bool),
+        Expr::Compare { op, left, right } => {
+            let left_type = type_of(left, scope, uses, table)?;
+            let right_type = type_of(right, scope, uses, table)?;
+            if left_type != Type::Int || right_type != Type::Int {
+                return Err(format!("operator '{}' needs Int operands", op));
+            }
+            Ok(Type::Bool)
+        }
         Expr::Var(name) => scope
             .get(name)
             .copied()

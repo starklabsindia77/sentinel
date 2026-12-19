@@ -14,6 +14,7 @@ enum Token {
     Int(i64),
     Symbol(char),
     Arrow,
+    Compare(String),
     Newline,
     Indent,
     Dedent,
@@ -97,6 +98,12 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
         } else if c == '-' && i + 1 < chars.len() && chars[i + 1] == '>' {
             tokens.push(Token::Arrow);
             i += 2;
+        } else if "=!<>".contains(c) && i + 1 < chars.len() && chars[i + 1] == '=' {
+            tokens.push(Token::Compare(format!("{}=", c)));
+            i += 2;
+        } else if c == '<' || c == '>' {
+            tokens.push(Token::Compare(c.to_string()));
+            i += 1;
         } else if "():,=+-*/.".contains(c) {
             tokens.push(Token::Symbol(c));
             i += 1;
@@ -109,7 +116,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "true" | "false")
 }
 
 fn run_wasm(wat: &str, name: &str, a: i64, b: i64) -> Result<i64, String> {
@@ -230,5 +237,91 @@ mod tests {
     fn argument_count_is_checked() {
         let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note()\n");
         assert!(check_source(&src).is_err());
+    }
+
+    const MAX: &str = "fn max(a: Int, b: Int) -> Int:\n    if a > b:\n        return a\n    else:\n        return b\n";
+
+    fn compile(src: &str) -> String {
+        let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap();
+        super::typeck::check_program(&functions).unwrap();
+        super::codegen::to_wat(&functions[0]).unwrap()
+    }
+
+    fn call<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(wat: &str, name: &str, args: P) -> R {
+        let engine = wasmtime::Engine::default();
+        let module = wasmtime::Module::new(&engine, wat).unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let func = instance.get_typed_func::<P, R>(&mut store, name).unwrap();
+        func.call(&mut store, args).unwrap()
+    }
+
+    #[test]
+    fn max_runs_both_branches() {
+        let wat = compile(MAX);
+        assert_eq!(super::run_wasm(&wat, "max", 7, 5), Ok(7));
+        assert_eq!(super::run_wasm(&wat, "max", 2, 9), Ok(9));
+    }
+
+    #[test]
+    fn bool_return_runs() {
+        let wat = compile("fn is_zero(a: Int) -> Bool:\n    return a == 0\n");
+        assert_eq!(call::<i64, i32>(&wat, "is_zero", 0), 1);
+        assert_eq!(call::<i64, i32>(&wat, "is_zero", 3), 0);
+    }
+
+    #[test]
+    fn bool_param_and_all_comparisons_run() {
+        let wat = compile("fn flip(b: Bool) -> Bool:\n    if b:\n        return false\n    return true\n");
+        assert_eq!(call::<i32, i32>(&wat, "flip", 1), 0);
+        assert_eq!(call::<i32, i32>(&wat, "flip", 0), 1);
+        for (op, a, b, want) in [("==", 2, 2, 1), ("!=", 2, 2, 0), ("<", -1, 0, 1), ("<=", 3, 2, 0), (">=", 2, 2, 1), (">", 1, 2, 0)] {
+            let wat = compile(&format!("fn f(a: Int, b: Int) -> Bool:\n    return a {op} b\n"));
+            assert_eq!(call::<(i64, i64), i32>(&wat, "f", (a, b)), want, "{a} {op} {b}");
+        }
+    }
+
+    #[test]
+    fn comparison_binds_looser_than_arithmetic() {
+        let wat = compile("fn f(a: Int, b: Int) -> Bool:\n    return a + 1 == b * 2\n");
+        assert_eq!(call::<(i64, i64), i32>(&wat, "f", (3, 2)), 1);
+    }
+
+    #[test]
+    fn if_and_bool_programs_are_accepted() {
+        assert!(check_source(MAX).is_ok());
+        assert!(check_source("fn f(a: Int) -> Int:\n    if a < 0:\n        return 0\n    return a\n").is_ok());
+        assert!(check_source("fn t() -> Bool:\n    return true\n").is_ok());
+    }
+
+    #[test]
+    fn if_without_else_must_not_be_the_only_return() {
+        assert!(check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n").is_err());
+        assert!(check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n    else:\n        if a < 0:\n            return 0\n").is_err());
+    }
+
+    #[test]
+    fn condition_must_be_bool() {
+        assert!(check_source("fn f(a: Int) -> Int:\n    if a:\n        return 1\n    return 0\n").is_err());
+    }
+
+    #[test]
+    fn comparisons_need_ints() {
+        assert!(check_source("fn f(a: Bool) -> Bool:\n    return a == true\n").is_err());
+        assert!(check_source("fn f(a: Int) -> Int:\n    return a < 1\n").is_err());
+        assert!(check_source("fn f(a: Bool) -> Int:\n    return a + 1\n").is_err());
+    }
+
+    #[test]
+    fn branch_types_must_match_return_type() {
+        assert!(check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return true\n    return a\n").is_err());
+    }
+
+    #[test]
+    fn key_rules_apply_inside_branches() {
+        assert!(check_source("fn f(file: File, a: Int) -> Int:\n    if a > 0:\n        return read(file)\n    return 0\n").is_err());
+        assert!(check_source("fn f(file: File, a: Int) -> Int uses File:\n    if a > 0:\n        return 0\n    else:\n        return read(file)\n").is_ok());
+        assert!(check_source("fn f(net: Net) -> Int uses Net:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_ok());
+        assert!(check_source("fn f(net: Net) -> Int:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_err());
     }
 }

@@ -102,6 +102,22 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
     let mut saw_return = false;
     for stmt in &function.body {
         match stmt {
+            Stmt::Let { name, ty, value } => {
+                // Checked before the name is added, so `let a = a` is a use before declaration.
+                let found = type_of(value, &scope, &uses, table)?;
+                if let Some(ty) = ty {
+                    let expected = type_from_name(ty)?;
+                    if expected != found {
+                        return Err(format!(
+                            "let '{}': expected {:?}, found {:?}",
+                            name, expected, found
+                        ));
+                    }
+                }
+                if scope.insert(name.clone(), found).is_some() {
+                    return Err(format!("'{}' is already declared in '{}'", name, function.name));
+                }
+            }
             Stmt::Return(expr) => {
                 saw_return = true;
                 let found = type_of(expr, &scope, &uses, table)?;

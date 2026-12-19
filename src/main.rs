@@ -231,4 +231,56 @@ mod tests {
         let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note()\n");
         assert!(check_source(&src).is_err());
     }
+
+    const AREA: &str = "fn area(w: Int, h: Int) -> Int:\n    let a = w * h\n    let b: Int = a + 1\n    return b\n";
+
+    #[test]
+    fn let_bindings_are_accepted() {
+        assert!(check_source(AREA).is_ok());
+    }
+
+    #[test]
+    fn let_annotation_must_match() {
+        assert!(check_source("fn f(a: Int) -> Int uses File:\n    let x: File = a\n    return 1\n").is_err());
+    }
+
+    #[test]
+    fn let_redeclaration_is_rejected() {
+        assert!(check_source("fn f(a: Int) -> Int:\n    let x = a\n    let x = 2\n    return x\n").is_err());
+        assert!(check_source("fn f(a: Int) -> Int:\n    let a = 1\n    return a\n").is_err());
+    }
+
+    #[test]
+    fn use_before_let_is_rejected() {
+        assert!(check_source("fn f(a: Int) -> Int:\n    let x = y + 1\n    let y = 2\n    return x\n").is_err());
+        assert!(check_source("fn f(a: Int) -> Int:\n    let x = x + 1\n    return x\n").is_err());
+    }
+
+    #[test]
+    fn let_can_hold_a_key_from_the_warden() {
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    let f = file_key(warden)\n    return read_note(f)\n");
+        assert!(check_source(&src).is_ok());
+    }
+
+    #[test]
+    fn let_does_not_bypass_key_rules() {
+        // Minting a key still needs it in uses.
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n");
+        assert!(check_source(&src).is_err());
+        // A key cannot be invented from an Int.
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    let f: File = 42\n    return read_note(f)\n");
+        assert!(check_source(&src).is_err());
+        // Passing a let-held key to a callee still needs the callee's keys in uses.
+        let src = "fn ping(net: Net) -> Int uses Net:\n    return fetch(net)\n\nfn main(warden: Warden) -> Int uses File:\n    let n = net_key(warden)\n    return ping(n)\n";
+        assert!(check_source(src).is_err());
+    }
+
+    #[test]
+    fn let_compiles_and_runs() {
+        let tokens = super::lex(AREA).unwrap();
+        let functions = super::Parser::new(tokens).parse_program().unwrap();
+        super::typeck::check_program(&functions).unwrap();
+        let wat = super::codegen::to_wat(&functions[0]).unwrap();
+        assert_eq!(super::run_wasm(&wat, "area", 6, 7).unwrap(), 43);
+    }
 }

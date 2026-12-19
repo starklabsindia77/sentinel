@@ -12,9 +12,18 @@ pub fn to_wat(function: &Function) -> Result<String, String> {
         params.push_str(&format!(" (param ${} i64)", param.name));
     }
 
+    let mut locals = String::new();
     let mut body = String::new();
     for stmt in &function.body {
         match stmt {
+            Stmt::Let { name, ty, value } => {
+                if ty.as_deref().is_some_and(|t| t != "Int") {
+                    return Err(format!("let '{}': only Int locals are compiled so far", name));
+                }
+                locals.push_str(&format!(" (local ${} i64)", name));
+                emit_expr(value, &mut body)?;
+                body.push_str(&format!("local.set ${}\n    ", name));
+            }
             Stmt::Return(expr) => {
                 emit_expr(expr, &mut body)?;
                 body.push_str("return\n    ");
@@ -23,8 +32,8 @@ pub fn to_wat(function: &Function) -> Result<String, String> {
     }
 
     Ok(format!(
-        "(module\n  (func (export \"{}\"){} (result i64)\n    {}  )\n)\n",
-        function.name, params, body
+        "(module\n  (func (export \"{}\"){} (result i64){}\n    {}  )\n)\n",
+        function.name, params, locals, body
     ))
 }
 

@@ -17,6 +17,7 @@ pub struct Param {
 
 #[derive(Debug)]
 pub enum Stmt {
+    Let { name: String, ty: Option<String>, value: Expr },
     Return(Expr),
 }
 
@@ -143,6 +144,18 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, String> {
+        if self.peek() == Some(&Token::Keyword("let".to_string())) {
+            self.pos += 1;
+            let name = self.expect_ident()?;
+            let ty = if self.peek() == Some(&Token::Symbol(':')) {
+                self.pos += 1;
+                Some(self.expect_ident()?)
+            } else {
+                None
+            };
+            self.expect(Token::Symbol('='))?;
+            return Ok(Stmt::Let { name, ty, value: self.parse_expr()? });
+        }
         self.expect(Token::Keyword("return".to_string()))?;
         Ok(Stmt::Return(self.parse_expr()?))
     }

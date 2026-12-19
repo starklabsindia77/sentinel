@@ -1,0 +1,19 @@
+# Showcase: the same untrusted plugin as plugin_phones_home.sen, minus the network call.
+# It gets one File key and can read only the file the host allows (run it with
+# `sentinel run examples/plugin_reads_its_file.sen --allow-file examples/notes.txt`).
+# allow-file: notes.txt
+# expect: main() = 1
+# prints: plugin read: Sentinel notes: the one file the example host lets a File key read.
+# prints:
+
+fn plugin(file: File) -> Int uses File:
+    match read(file):
+        ok(text):
+            print("plugin read: " + text)
+            return 1
+        err(e):
+            print("plugin could not read: " + e)
+            return 0
+
+fn main(warden: Warden) -> Int uses File:
+    return plugin(file_key(warden))

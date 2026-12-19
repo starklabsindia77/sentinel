@@ -1,0 +1,15 @@
+# Showcase: an untrusted plugin. The app hands it one File key so it can read its notes,
+# but the plugin also tries to send them over the network. It never got a Net key and
+# does not list Net in uses, so the type checker rejects it before anything runs.
+# The fixed plugin that only reads its file is plugin_reads_its_file.sen.
+# reject: line 10: 'fetch' needs the Net key, which this function does not list in uses
+
+fn plugin(file: File) -> Int uses File:
+    match read(file):
+        ok(text):
+            return fetch(file)
+        err(e):
+            return 0
+
+fn main(warden: Warden) -> Int uses File:
+    return plugin(file_key(warden))

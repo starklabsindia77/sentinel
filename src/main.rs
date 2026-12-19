@@ -164,6 +164,7 @@ fn compile(source: &str, name: &str) -> Result<String, String> {
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
 /// Traps, including a key the host refuses, come back as Err.
+#[allow(dead_code)] // used by tests
 fn run(wat: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
     run_with_output(wat, name, args, host).map(|(result, _)| result)
 }
@@ -183,14 +184,15 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
-    func.call(&mut store, &params, &mut results).map_err(rt)?;
+    // A trap's root cause is the host's message, without the wasm backtrace.
+    func.call(&mut store, &params, &mut results).map_err(|e| format!("runtime: {}", e.root_cause()))?;
     let result = results[0]
         .i64()
         .ok_or_else(|| "runtime: result is not an i64".to_string())?;
     Ok((result, store.into_data().out))
 }
 
-#[allow(dead_code)] // used by tests; main prints the wat between the two stages
+#[allow(dead_code)] // used by tests
 fn compile_and_run(source: &str, name: &str, args: &[i64]) -> Result<i64, String> {
     compile_and_run_with(source, name, args, Host::default())
 }
@@ -200,11 +202,11 @@ fn compile_and_run_with(source: &str, name: &str, args: &[i64], host: Host) -> R
     run(&compile(source, name)?, name, args, host)
 }
 
-#[allow(dead_code)] // used by tests
 fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) -> Result<(i64, String), String> {
     run_with_output(&compile(source, name)?, name, args, host)
 }
 
+#[allow(dead_code)] // used by tests
 fn check_source(source: &str) -> Result<usize, String> {
     let tokens = lex(source)?;
     let functions = Parser::new(tokens).parse_program()?;
@@ -212,53 +214,34 @@ fn check_source(source: &str) -> Result<usize, String> {
     Ok(functions.len())
 }
 
-fn report(title: &str, source: &str) {
-    println!("== {}", title);
-    match check_source(source) {
-        Ok(count) => println!("type check ok: {} function(s)\n", count),
-        Err(message) => println!("rejected: {}\n", message),
-    }
-}
+const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>]";
 
-fn run_add() {
-    let source = "fn add(a: Int, b: Int) -> Int:\n    return a + b\n";
-    let wat = match compile(source, "add") {
-        Ok(wat) => wat,
-        Err(message) => {
-            println!("error: {}\n", message);
-            return;
-        }
+/// `sentinel run app.sen [--allow-file path]`: compile and run `main`, return what it printed.
+/// Keys come only from flags: without --allow-file the host grants no File access.
+fn cli(args: &[String]) -> Result<String, String> {
+    let (file, allowed) = match args {
+        [cmd, file] if cmd == "run" => (file, None),
+        [cmd, file, flag, path] if cmd == "run" && flag == "--allow-file" => (file, Some(path)),
+        _ => return Err(USAGE.to_string()),
     };
-    println!("{}", wat);
-    match run(&wat, "add", &[7, 5], Host::default()) {
-        Ok(result) => println!("add(7, 5) = {}\n", result),
-        Err(message) => println!("{}\n", message),
-    }
+    let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {}", file, e))?;
+    let host = allowed.map_or_else(Host::default, Host::allowing_file);
+    compile_and_run_output(&source, "main", &[], host).map(|(_, out)| out)
 }
 
 fn main() {
-    report(
-        "caller passes its File key to a callee, and main lists File",
-        "fn read_note(file: File) -> Result(Text) uses File:\n    return read(file)\n\nfn main(warden: Warden) -> Result(Text) uses File:\n    return read_note(file_key(warden))\n",
-    );
-    report(
-        "callee needs Net, but the caller does not list it",
-        "fn ping(net: Net) -> Int uses Net:\n    return fetch(net)\n\nfn main(warden: Warden) -> Int uses File:\n    return ping(net_key(warden))\n",
-    );
-    report(
-        "call with the wrong number of arguments",
-        "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\nfn main(warden: Warden) -> Int uses File:\n    return read_note()\n",
-    );
-    report(
-        "ordinary functions calling each other",
-        "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n",
-    );
-    println!("== compiled and run");
-    run_add();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match cli(&args) {
+        Ok(out) => print!("{}", out),
+        Err(message) => {
+            eprintln!("error: {}", message);
+            std::process::exit(1);
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
-    use super::{check_source, compile_and_run, compile_and_run_output, compile_and_run_with, run};
+    use super::{check_source, cli, compile_and_run, compile_and_run_output, compile_and_run_with, run};
     use crate::host::Host;
 
     const ADD_TWICE: &str = "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n";
@@ -663,5 +646,26 @@ mod tests {
             checked += 1;
         }
         assert!(checked > 0, "no examples found");
+    }
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|a| a.to_string()).collect()
+    }
+
+    #[test]
+    fn cli_runs_with_allow_file_and_refuses_without() {
+        let out = cli(&args(&["run", "examples/read_allowed_file.sen", "--allow-file", "examples/notes.txt"])).unwrap();
+        assert!(out.starts_with("Sentinel notes:"), "{}", out);
+        let err = cli(&args(&["run", "examples/read_allowed_file.sen"])).unwrap_err();
+        assert_eq!(err, "runtime: this host grants no File access");
+    }
+
+    #[test]
+    fn cli_rejects_bad_args_and_bad_programs() {
+        assert!(cli(&args(&[])).unwrap_err().starts_with("usage:"));
+        assert!(cli(&args(&["run", "a.sen", "--allow-net", "x"])).unwrap_err().starts_with("usage:"));
+        assert!(cli(&args(&["run", "examples/no_such.sen"])).unwrap_err().starts_with("cannot read"));
+        let err = cli(&args(&["run", "examples/plugin_phones_home.sen", "--allow-file", "examples/notes.txt"])).unwrap_err();
+        assert!(err.contains("needs the Net key"), "{}", err);
     }
 }

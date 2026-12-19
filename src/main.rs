@@ -194,7 +194,36 @@ fn main() {
 }
 #[cfg(test)]
 mod tests {
-    use super::check_source;
+    use super::{check_source, codegen, lex, run_wasm, typeck, Parser};
+
+    fn compile(source: &str) -> Result<String, String> {
+        let functions = Parser::new(lex(source)?).parse_program()?;
+        typeck::check_program(&functions)?;
+        codegen::module_to_wat(&functions)
+    }
+
+    const ADD_TWICE: &str = "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n";
+
+    #[test]
+    fn calls_between_functions_run() {
+        let wat = compile(ADD_TWICE).unwrap();
+        assert_eq!(run_wasm(&wat, "add_twice", 3, 4), Ok(14));
+    }
+
+    #[test]
+    fn call_chains_run() {
+        let src = "fn inc(a: Int, b: Int) -> Int:\n    return a + b\n\nfn twice(a: Int, b: Int) -> Int:\n    return inc(inc(a, b), b)\n\nfn top(a: Int, b: Int) -> Int:\n    return twice(a, b) * twice(b, a)\n";
+        let wat = compile(src).unwrap();
+        assert_eq!(run_wasm(&wat, "twice", 1, 10), Ok(21));
+        assert_eq!(run_wasm(&wat, "top", 1, 10), Ok(21 * 12));
+    }
+
+    #[test]
+    fn key_functions_are_not_compiled() {
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden))\n");
+        let err = compile(&src).unwrap_err();
+        assert!(err.contains("key operations are not compiled yet"), "{err}");
+    }
 
     const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\n";
 

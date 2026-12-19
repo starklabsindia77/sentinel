@@ -221,6 +221,7 @@ struct Cx<'a> {
     data: &'a mut Vec<u8>,
 }
 
+#[cfg(test)]
 pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<String, String> {
     module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals))
 }

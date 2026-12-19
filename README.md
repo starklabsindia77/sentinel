@@ -110,7 +110,7 @@ Every `examples/*.sen` is also a test: its header comments say what it should re
 - **Key-bypass tests:** programs that try to forge a key from an `Int`, smuggle one through `let`, `Result` or calls, or use `Warden` outside `main`. Every attempt must be rejected by the type checker or refused by the host.
 - **Host boundary tests:** bad handles, bad Text pointers and lengths, and oversized allocations must give clean errors.
 
-The project hasn't had an outside security review yet. Treat it as a research prototype, not a sandbox to rely on.
+The project hasn't had an outside security review yet. Treat it as a research prototype, not a sandbox to rely on. [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) covers what the keys guarantee, what they don't, what you have to trust, and how to report a vulnerability.
 
 ## Layout
 

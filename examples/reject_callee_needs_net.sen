@@ -1,5 +1,5 @@
 # A caller must list every key its callees use. main lists File but ping needs Net.
-# reject: needs the Net key
+# reject: line 8: 'ping' needs the Net key, which this function does not list in uses
 
 fn ping(net: Net) -> Int uses Net:
     return fetch(net)

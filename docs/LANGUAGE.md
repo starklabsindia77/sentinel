@@ -6,6 +6,8 @@ This covers what the compiler accepts today. Each section says whether the featu
 
 A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line.
 
+Compile errors start with the line they are on, e.g. `line 8: 'ping' needs the Net key, which this function does not list in uses`.
+
 ```
 fn add(a: Int, b: Int) -> Int:
     return a + b

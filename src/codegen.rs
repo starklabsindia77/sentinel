@@ -1,4 +1,4 @@
-use crate::parser::{Expr, Function, Stmt};
+use crate::parser::{Expr, Function, Stmt, StmtKind};
 
 use crate::host::{IMPORTS, WARDEN};
 
@@ -83,8 +83,8 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
 fn emit_block(stmts: &[Stmt], function: &Function, functions: &[Function], locals: &mut String, out: &mut String) -> Result<(), String> {
     for stmt in stmts {
-        match stmt {
-            Stmt::Let { name, ty, value } => {
+        match &stmt.kind {
+            StmtKind::Let { name, ty, value } => {
                 let wasm_ty = match ty.as_deref() {
                     Some(t) => wasm_type(t).map_err(|t| format!("let '{}': type {} is not compiled yet", name, t))?,
                     None => guess_type(value, function, functions),
@@ -93,11 +93,11 @@ fn emit_block(stmts: &[Stmt], function: &Function, functions: &[Function], local
                 emit_expr(value, functions, out)?;
                 out.push_str(&format!("local.set ${}\n    ", name));
             }
-            Stmt::Return(expr) => {
+            StmtKind::Return(expr) => {
                 emit_expr(expr, functions, out)?;
                 out.push_str("return\n    ");
             }
-            Stmt::If { cond, then_body, else_body } => {
+            StmtKind::If { cond, then_body, else_body } => {
                 emit_expr(cond, functions, out)?;
                 out.push_str("if\n    ");
                 emit_block(then_body, function, functions, locals, out)?;

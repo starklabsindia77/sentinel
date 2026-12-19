@@ -22,12 +22,15 @@ enum Token {
     Dedent,
 }
 
-fn lex(source: &str) -> Result<Vec<Token>, String> {
+/// Each token comes with the line it is on, so later stages can say where an error is.
+fn lex(source: &str) -> Result<Vec<(Token, usize)>, String> {
     let mut tokens = Vec::new();
+    let mut last_line = 1;
     let mut indents: Vec<usize> = vec![0];
 
     for (index, line) in source.lines().enumerate() {
         let line_no = index + 1;
+        last_line = line_no;
         let trimmed = line.trim_start_matches(' ');
 
         // Blank and comment-only lines do not change indentation.
@@ -40,11 +43,11 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
 
         if width > current {
             indents.push(width);
-            tokens.push(Token::Indent);
+            tokens.push((Token::Indent, line_no));
         } else if width < current {
             while *indents.last().unwrap() > width {
                 indents.pop();
-                tokens.push(Token::Dedent);
+                tokens.push((Token::Dedent, line_no));
             }
             if *indents.last().unwrap() != width {
                 return Err(format!(
@@ -54,14 +57,16 @@ fn lex(source: &str) -> Result<Vec<Token>, String> {
             }
         }
 
-        lex_line(trimmed, line_no, &mut tokens)?;
-        tokens.push(Token::Newline);
+        let mut line_tokens = Vec::new();
+        lex_line(trimmed, line_no, &mut line_tokens)?;
+        line_tokens.push(Token::Newline);
+        tokens.extend(line_tokens.into_iter().map(|t| (t, line_no)));
     }
 
     // Close any blocks still open at the end of the file.
     while indents.len() > 1 {
         indents.pop();
-        tokens.push(Token::Dedent);
+        tokens.push((Token::Dedent, last_line));
     }
 
     Ok(tokens)
@@ -125,11 +130,9 @@ fn is_keyword(word: &str) -> bool {
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
 fn compile(source: &str, name: &str) -> Result<String, String> {
-    let tokens = lex(source).map_err(|e| format!("lex: {}", e))?;
-    let functions = Parser::new(tokens)
-        .parse_program()
-        .map_err(|e| format!("parse: {}", e))?;
-    typeck::check_program(&functions).map_err(|e| format!("type: {}", e))?;
+    // Lex, parse and type errors start with `line N:`, which says where they are.
+    let functions = Parser::new(lex(source)?).parse_program()?;
+    typeck::check_program(&functions)?;
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
@@ -490,6 +493,16 @@ mod tests {
         assert_eq!(call::<i64, i64>(&wat, "f", 20), 40);
         assert_eq!(call::<i64, i64>(&wat, "f", 3), 3);
     } 
+    #[test]
+    fn errors_say_which_line() {
+        let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return y\n").unwrap_err();
+        assert_eq!(err, "line 3: unknown name 'y'");
+        let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return (x\n").unwrap_err();
+        assert!(err.starts_with("line 3: expected a value"), "{err}");
+        let err = check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n").unwrap_err();
+        assert!(err.starts_with("line 1: function 'f' declares a return type"), "{err}");
+    }
+
     #[test]
     fn runs_add() {
         let src = "fn add(a: Int, b: Int) -> Int:\n    return a + b\n";

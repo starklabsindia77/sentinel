@@ -2,6 +2,7 @@ use crate::Token;
 
 #[derive(Debug)]
 pub struct Function {
+    pub line: usize,
     pub name: String,
     pub params: Vec<Param>,
     pub return_type: Option<String>,
@@ -16,7 +17,13 @@ pub struct Param {
 }
 
 #[derive(Debug)]
-pub enum Stmt {
+pub struct Stmt {
+    pub line: usize,
+    pub kind: StmtKind,
+}
+
+#[derive(Debug)]
+pub enum StmtKind {
     Let { name: String, ty: Option<String>, value: Expr },
     Return(Expr),
     If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
@@ -34,12 +41,19 @@ pub enum Expr {
 
 pub struct Parser {
     tokens: Vec<Token>,
+    lines: Vec<usize>,
     pos: usize,
 }
 
 impl Parser {
-    pub fn new(tokens: Vec<Token>) -> Self {
-        Parser { tokens, pos: 0 }
+    pub fn new(tokens: Vec<(Token, usize)>) -> Self {
+        let (tokens, lines) = tokens.into_iter().unzip();
+        Parser { tokens, lines, pos: 0 }
+    }
+
+    /// The line of the current token (the last line at end of file).
+    fn line(&self) -> usize {
+        self.lines.get(self.pos).or(self.lines.last()).copied().unwrap_or(1)
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -65,6 +79,7 @@ impl Parser {
     }
 
     pub fn parse_function(&mut self) -> Result<Function, String> {
+        let line = self.line();
         self.expect(Token::Keyword("fn".to_string()))?;
         let name = self.expect_ident()?;
 
@@ -107,10 +122,10 @@ impl Parser {
 
         let body = self.parse_block()?;
 
-        Ok(Function { name, params, return_type, uses, body })
+        Ok(Function { line, name, params, return_type, uses, body })
     }
 
-        fn skip_newlines(&mut self) {
+    fn skip_newlines(&mut self) {
         while self.peek() == Some(&Token::Newline) {
             self.pos += 1;
         }
@@ -123,7 +138,8 @@ impl Parser {
             if self.peek().is_none() {
                 break;
             }
-            functions.push(self.parse_function()?);
+            let function = self.parse_function().map_err(|e| format!("line {}: {}", self.line(), e))?;
+            functions.push(function);
         }
         if functions.is_empty() {
             return Err("no functions found".to_string());
@@ -150,6 +166,12 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, String> {
+        let line = self.line();
+        let kind = self.parse_stmt_kind()?;
+        Ok(Stmt { line, kind })
+    }
+
+    fn parse_stmt_kind(&mut self) -> Result<StmtKind, String> {
         if self.peek() == Some(&Token::Keyword("if".to_string())) {
             self.pos += 1;
             let cond = self.parse_expr()?;
@@ -160,7 +182,7 @@ impl Parser {
             } else {
                 Vec::new()
             };
-            return Ok(Stmt::If { cond, then_body, else_body });
+            return Ok(StmtKind::If { cond, then_body, else_body });
         }
         if self.peek() == Some(&Token::Keyword("let".to_string())) {
             self.pos += 1;
@@ -174,12 +196,12 @@ impl Parser {
             self.expect(Token::Symbol('='))?;
             let value = self.parse_expr()?;
             self.expect(Token::Newline)?;
-            return Ok(Stmt::Let { name, ty, value });
+            return Ok(StmtKind::Let { name, ty, value });
         }
         self.expect(Token::Keyword("return".to_string()))?;
         let value = self.parse_expr()?;
         self.expect(Token::Newline)?;
-        Ok(Stmt::Return(value))
+        Ok(StmtKind::Return(value))
     }
 
     // Comparisons bind looser than + and -, and do not chain.

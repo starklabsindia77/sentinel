@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::parser::{Expr, Function, Stmt};
+use crate::parser::{Expr, Function, Stmt, StmtKind};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum Type {
@@ -57,12 +57,12 @@ pub fn check_program(functions: &[Function]) -> Result<(), String> {
     for function in functions {
         if builtin(&function.name).is_some() {
             return Err(format!(
-                "'{}' is a built-in name and cannot be redefined",
-                function.name
+                "line {}: '{}' is a built-in name and cannot be redefined",
+                function.line, function.name
             ));
         }
         if table.insert(function.name.as_str(), function).is_some() {
-            return Err(format!("function '{}' is defined twice", function.name));
+            return Err(format!("line {}: function '{}' is defined twice", function.line, function.name));
         }
     }
 
@@ -73,42 +73,43 @@ pub fn check_program(functions: &[Function]) -> Result<(), String> {
 }
 
 fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Result<(), String> {
+    // Signature errors point at the `fn` line; body errors at their own statement.
+    let at = |e: String| format!("line {}: {}", function.line, e);
     let mut uses: Vec<Type> = Vec::new();
     for name in &function.uses {
-        let ty = type_from_name(name)?;
+        let ty = type_from_name(name).map_err(at)?;
         if !ty.is_key() {
-            return Err(format!("'{}' in uses is not a key type", name));
+            return Err(at(format!("'{}' in uses is not a key type", name)));
         }
         uses.push(ty);
     }
 
     let mut scope: HashMap<String, Type> = HashMap::new();
     for param in &function.params {
-        let ty = type_from_name(&param.ty)?;
+        let ty = type_from_name(&param.ty).map_err(at)?;
         if ty == Type::Warden && function.name != "main" {
-            return Err(format!(
+            return Err(at(format!(
                 "only 'main' may receive a Warden, but '{}' does",
                 function.name
-            ));
+            )));
         }
         if scope.insert(param.name.clone(), ty).is_some() {
-            return Err(format!("duplicate parameter '{}'", param.name));
+            return Err(at(format!("duplicate parameter '{}'", param.name)));
         }
     }
 
     let return_type = match &function.return_type {
-        Some(name) => Some(type_from_name(name)?),
+        Some(name) => Some(type_from_name(name).map_err(at)?),
         None => None,
     };
 
     let mut declared: std::collections::HashSet<String> = scope.keys().cloned().collect();
-    let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)
-        .map_err(|e| format!("in '{}': {}", function.name, e))?;
+    let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)?;
     if return_type.is_some() && !always_returns {
-        return Err(format!(
+        return Err(at(format!(
             "function '{}' declares a return type but not every path returns",
             function.name
-        ));
+        )));
     }
 
     Ok(())
@@ -127,44 +128,45 @@ fn check_block(
 ) -> Result<bool, String> {
     let mut always_returns = false;
     for stmt in body {
-        match stmt {
-            Stmt::Let { name, ty, value } => {
+        let at = |e: String| format!("line {}: {}", stmt.line, e);
+        match &stmt.kind {
+            StmtKind::Let { name, ty, value } => {
                 // Checked before the name is added, so `let a = a` is a use before declaration.
-                let found = type_of(value, &scope, uses, table)?;
+                let found = type_of(value, &scope, uses, table).map_err(at)?;
                 if let Some(ty) = ty {
-                    let expected = type_from_name(ty)?;
+                    let expected = type_from_name(ty).map_err(at)?;
                     if expected != found {
-                        return Err(format!(
+                        return Err(at(format!(
                             "let '{}': expected {:?}, found {:?}",
                             name, expected, found
-                        ));
+                        )));
                     }
                 }
                 if !declared.insert(name.clone()) {
-                    return Err(format!("'{}' is already declared", name));
+                    return Err(at(format!("'{}' is already declared", name)));
                 }
                 scope.insert(name.clone(), found);
             }
-            Stmt::Return(expr) => {
-                let found = type_of(expr, &scope, uses, table)?;
+            StmtKind::Return(expr) => {
+                let found = type_of(expr, &scope, uses, table).map_err(at)?;
                 match return_type {
                     Some(expected) if expected == found => {}
                     Some(expected) => {
-                        return Err(format!(
+                        return Err(at(format!(
                             "return type mismatch: expected {:?}, found {:?}",
                             expected, found
-                        ));
+                        )));
                     }
                     None => {
-                        return Err("function has no return type but returns a value".to_string());
+                        return Err(at("function has no return type but returns a value".to_string()));
                     }
                 }
                 always_returns = true;
             }
-            Stmt::If { cond, then_body, else_body } => {
-                let found = type_of(cond, &scope, uses, table)?;
+            StmtKind::If { cond, then_body, else_body } => {
+                let found = type_of(cond, &scope, uses, table).map_err(at)?;
                 if found != Type::Bool {
-                    return Err(format!("if condition must be Bool, found {:?}", found));
+                    return Err(at(format!("if condition must be Bool, found {:?}", found)));
                 }
                 let then_returns = check_block(then_body, return_type, scope.clone(), declared, uses, table)?;
                 let else_returns = check_block(else_body, return_type, scope.clone(), declared, uses, table)?;

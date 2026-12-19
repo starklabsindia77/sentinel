@@ -90,7 +90,10 @@ impl Parser {
             self.pos += 1;
             Ok(())
         } else {
-            Err(format!("expected {:?}, found {:?}", wanted, self.peek()))
+            Err(match (&wanted, self.peek()) {
+                (Token::Symbol(':'), Some(Token::Newline)) => "expected ':' at the end of the line: a line that opens a block ends with ':'".to_string(),
+                _ => format!("expected {}, found {}", describe(Some(&wanted)), describe(self.peek())),
+            })
         }
     }
 
@@ -100,7 +103,7 @@ impl Parser {
             self.pos += 1;
             return Ok(name);
         }
-        Err(format!("expected a name, found {:?}", self.peek()))
+        Err(format!("expected a name, found {}", describe(self.peek())))
     }
 
     /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(Int)`.
@@ -240,7 +243,7 @@ impl Parser {
             self.expect(Token::Keyword("in".to_string()))?;
             // Only `range(start, end)`: no `while`, so every loop has a count the compiler can see.
             if self.peek() != Some(&Token::Ident("range".to_string())) {
-                return Err(format!("for needs range(start, end), found {:?}", self.peek()));
+                return Err(format!("for needs range(start, end), found {}", describe(self.peek())));
             }
             self.pos += 1;
             self.expect(Token::Symbol('('))?;
@@ -280,9 +283,9 @@ impl Parser {
     fn parse_arm(&mut self, word: &str) -> Result<(String, Vec<Stmt>), String> {
         if self.peek() != Some(&Token::Ident(word.to_string())) {
             return Err(format!(
-                "match needs an {}(name) arm here (ok first, then err), found {:?}",
+                "match needs an {}(name) arm here (ok first, then err), found {}",
                 word,
-                self.peek()
+                describe(self.peek())
             ));
         }
         self.pos += 1;
@@ -408,7 +411,21 @@ impl Parser {
                     Ok(Expr::Var(name))
                 }
             }
-            other => Err(format!("expected a value, found {:?}", other)),
+            other => Err(format!("expected a value, found {}", describe(other))),
         }
+    }
+}
+/// A token as the programmer wrote it, for error messages.
+fn describe(token: Option<&Token>) -> String {
+    match token {
+        None => "the end of the file".to_string(),
+        Some(Token::Keyword(s) | Token::Ident(s) | Token::Compare(s)) => format!("'{}'", s),
+        Some(Token::Int(n)) => n.to_string(),
+        Some(Token::Str(s)) => format!("{:?}", s),
+        Some(Token::Symbol(c)) => format!("'{}'", c),
+        Some(Token::Arrow) => "'->'".to_string(),
+        Some(Token::Newline) => "the end of the line".to_string(),
+        Some(Token::Indent) => "an indented block".to_string(),
+        Some(Token::Dedent) => "the end of the block".to_string(),
     }
 }

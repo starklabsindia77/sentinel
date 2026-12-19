@@ -635,10 +635,36 @@ mod tests {
         assert_eq!(compile_and_run(texts, "f", &[0]), Ok(0));
     }
 
+    /// Each message names what was written, not Rust debug output, and says how to fix it.
+    #[test]
+    fn errors_are_readable_and_give_a_hint() {
+        let cases = [
+            ("fn f() -> Int\n    return 1\n", "line 1: expected ':' at the end of the line: a line that opens a block ends with ':'"),
+            ("fn f() -> Int:\n    return 1 2\n", "line 2: expected the end of the line, found 2"),
+            ("fn (a: Int) -> Int:\n    return a\n", "line 1: expected a name, found '('"),
+            ("fn f() -> Int:\n    for i in 3:\n        return 1\n    return 0\n", "line 2: for needs range(start, end), found 3"),
+            ("fn f() -> Int:\n    return )\n", "line 2: expected a value, found ')'"),
+            ("fn g() -> Result(Int):\n    return ok(1)\n\nfn f() -> Int:\n    match g():\n        err(e):\n            return 0\n", "line 6: match needs an ok(name) arm here (ok first, then err), found 'err'"),
+            ("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n", "not every path returns: end it with a return"),
+            ("fn f(a: Int) -> Int:\n    if a:\n        return 1\n    return 0\n", "if condition must be Bool, found Int (compare it, e.g. x > 0)"),
+            ("fn f(a: Int) -> Int:\n    a + 1\n    return a\n", "only a call can stand on its own line: keep a value with let, or return it"),
+            ("fn f() -> Bool:\n    return \"a\" < 1\n", "operator '<' needs Int operands, found Text and Int (Text compares only with == and !=)"),
+            ("fn f() -> Int:\n    return \"a\" * 2\n", "operator '*' needs Int operands, found Text and Int (only + joins two Text values)"),
+            ("fn f() -> Int:\n    return g()\n", "unknown function 'g': no fn by that name in this file"),
+            ("fn g(c: Clock) -> Int uses Clock:\n    return now(c)\n\nfn f(c: Clock) -> Int:\n    return g(c)\n", "'g' needs the Clock key, which this function does not list in uses (add uses Clock after its return type)"),
+            ("fn f(c: Clock) -> Int:\n    return now(c)\n", "'now' needs the Clock key, which this function does not list in uses (add uses Clock after its return type)"),
+        ];
+        for (src, want) in cases {
+            let err = check_source(src).unwrap_err();
+            assert!(err.contains(want), "{src:?}\n got: {err}\nwant: {want}");
+            assert!(!err.contains("Some(") && !err.contains("Symbol("), "debug output in {err}");
+        }
+    }
+
     #[test]
     fn errors_say_which_line() {
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return y\n").unwrap_err();
-        assert_eq!(err, "line 3: unknown name 'y'");
+        assert_eq!(err, "line 3: unknown name 'y': declare it with let, or take it as a parameter");
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return (x\n").unwrap_err();
         assert!(err.starts_with("line 3: expected a value"), "{err}");
         let err = check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n").unwrap_err();

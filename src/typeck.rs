@@ -161,7 +161,7 @@ fn check_function(function: &Function, table: &HashMap<&str, &Function>) -> Resu
     let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)?;
     if return_type.is_some() && !always_returns {
         return Err(at(format!(
-            "function '{}' declares a return type but not every path returns",
+            "function '{}' declares a return type but not every path returns: end it with a return",
             function.name
         )));
     }
@@ -220,7 +220,7 @@ fn check_block(
             StmtKind::If { cond, then_body, else_body } => {
                 let found = type_of(cond, &scope, uses, table).map_err(at)?;
                 if found != Type::Bool {
-                    return Err(at(format!("if condition must be Bool, found {:?}", found)));
+                    return Err(at(format!("if condition must be Bool, found {:?} (compare it, e.g. x > 0)", found)));
                 }
                 let then_returns = check_block(then_body, return_type, scope.clone(), declared, uses, table)?;
                 let else_returns = check_block(else_body, return_type, scope.clone(), declared, uses, table)?;
@@ -268,7 +268,7 @@ fn check_block(
                 Expr::Call { name, args } => {
                     call_type(name, args, &scope, uses, table).map_err(at)?;
                 }
-                _ => return Err(at("only a call can stand on its own line".to_string())),
+                _ => return Err(at("only a call can stand on its own line: keep a value with let, or return it".to_string())),
             },
         }
     }
@@ -290,14 +290,14 @@ fn type_of(
             let right_type = type_of(right, scope, uses, table)?;
             let text_eq = left_type == Type::Text && right_type == Type::Text && (op == "==" || op == "!=");
             if !text_eq && (left_type != Type::Int || right_type != Type::Int) {
-                return Err(format!("operator '{}' needs Int operands", op));
+                return Err(format!("operator '{}' needs Int operands, found {:?} and {:?} (Text compares only with == and !=)", op, left_type, right_type));
             }
             Ok(Type::Bool)
         }
         Expr::Var(name) => scope
             .get(name)
             .copied()
-            .ok_or_else(|| format!("unknown name '{}'", name)),
+            .ok_or_else(|| format!("unknown name '{}': declare it with let, or take it as a parameter", name)),
         Expr::Binary { op, left, right } => {
             let left_type = type_of(left, scope, uses, table)?;
             let right_type = type_of(right, scope, uses, table)?;
@@ -305,7 +305,7 @@ fn type_of(
                 return Ok(Type::Text);
             }
             if left_type != Type::Int || right_type != Type::Int {
-                return Err(format!("operator '{}' needs Int operands", op));
+                return Err(format!("operator '{}' needs Int operands, found {:?} and {:?} (only + joins two Text values)", op, left_type, right_type));
             }
             Ok(Type::Int)
         }
@@ -390,8 +390,8 @@ fn call_type(
     if let Some(call) = builtin(name) {
         if let Some(needs) = call.needs.filter(|needs| !uses.contains(needs)) {
             return Err(format!(
-                "'{}' needs the {:?} key, which this function does not list in uses",
-                name, needs
+                "'{}' needs the {:?} key, which this function does not list in uses (add uses {:?} after its return type)",
+                name, needs, needs
             ));
         }
         check_args(name, &call.params, args, scope, uses, table)?;
@@ -400,7 +400,7 @@ fn call_type(
 
     let callee = match table.get(name) {
         Some(callee) => *callee,
-        None => return Err(format!("unknown function '{}'", name)),
+        None => return Err(format!("unknown function '{}': no fn by that name in this file", name)),
     };
 
     for key_name in &callee.uses {
@@ -410,8 +410,8 @@ fn call_type(
         }
         if !uses.contains(&key) {
             return Err(format!(
-                "'{}' needs the {:?} key, which this function does not list in uses",
-                name, key
+                "'{}' needs the {:?} key, which this function does not list in uses (add uses {:?} after its return type)",
+                name, key, key
             ));
         }
     }

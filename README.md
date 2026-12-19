@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml)
 
+**Website: [starklabsindia77.github.io/sentinel](https://starklabsindia77.github.io/sentinel/)**
+
 Sentinel is a small, statically typed language with Python-style indentation. It compiles to WebAssembly. The compiler is written in Rust.
 
 Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.

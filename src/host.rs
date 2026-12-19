@@ -5,11 +5,14 @@ use std::path::PathBuf;
 
 use wasmtime::{Caller, Error, Linker};
 
-/// What the host is willing to grant. Network access is never granted yet.
+/// What the host is willing to grant. Everything is refused by default; Network access is never granted yet.
 #[derive(Default)]
 pub struct Host {
     /// The one file a File key may read; `None` means no File key is issued.
     pub file: Option<PathBuf>,
+    /// Whether Clock and Random keys are issued at all (`--allow-clock`, `--allow-random`).
+    pub clock: bool,
+    pub random: bool,
     /// Everything the program printed, one line per `print`.
     pub out: String,
     keys: Vec<Key>,
@@ -29,6 +32,14 @@ pub const WARDEN: i32 = 0;
 impl Host {
     pub fn allowing_file(path: impl Into<PathBuf>) -> Host {
         Host { file: Some(path.into()), ..Host::default() }
+    }
+
+    pub fn allow_clock(self) -> Host {
+        Host { clock: true, ..self }
+    }
+
+    pub fn allow_random(self) -> Host {
+        Host { random: true, ..self }
     }
 
     /// Called once before running: issue main's Warden.
@@ -90,8 +101,18 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     linker.func_wrap(IMPORTS, "net_key", |_: Caller<'_, Host>, _: i32| -> Result<i32, Error> {
         Err(Error::msg("this host grants no Net access"))
     })?;
-    linker.func_wrap(IMPORTS, "clock_key", |mut c: Caller<'_, Host>, warden: i32| c.data_mut().issue(warden, Key::Clock))?;
-    linker.func_wrap(IMPORTS, "random_key", |mut c: Caller<'_, Host>, warden: i32| c.data_mut().issue(warden, Key::Random))?;
+    linker.func_wrap(IMPORTS, "clock_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
+        if !c.data().clock {
+            return Err(Error::msg("this host grants no Clock access"));
+        }
+        c.data_mut().issue(warden, Key::Clock)
+    })?;
+    linker.func_wrap(IMPORTS, "random_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
+        if !c.data().random {
+            return Err(Error::msg("this host grants no Random access"));
+        }
+        c.data_mut().issue(warden, Key::Random)
+    })?;
 
     // A bad handle still traps, but a missing or unreadable allowed file is an Err the program handles.
     linker.func_wrap(IMPORTS, "read", |mut c: Caller<'_, Host>, key: i32| -> Result<i32, Error> {

@@ -201,6 +201,7 @@ fn host_module(alloc_body: &str, exports_memory: bool, main_body: &str) -> Strin
   (import "sentinel" "file_key" (func $file_key (param i32) (result i32)))
   (import "sentinel" "net_key" (func $net_key (param i32) (result i32)))
   (import "sentinel" "clock_key" (func $clock_key (param i32) (result i32)))
+  (import "sentinel" "random_key" (func $random_key (param i32) (result i32)))
   (import "sentinel" "read" (func $read (param i32) (result i32)))
   (import "sentinel" "print" (func $print (param i32)))
   (import "sentinel" "fetch" (func $fetch (param i32) (result i64)))
@@ -216,7 +217,7 @@ fn host_module(alloc_body: &str, exports_memory: bool, main_body: &str) -> Strin
 #[test]
 fn host_boundary_rejects_bad_input() {
     let good_alloc = "i32.const 1024";
-    let file = || Host::allowing_file("examples/notes.txt");
+    let file = || Host::allowing_file("examples/notes.txt").allow_clock().allow_random();
     let cases: &[(&str, &str, bool, &str, &str)] = &[
         // (alloc body, main body, exports memory, file host?, expected error)
         (good_alloc, "i32.const 99 call $read drop i64.const 0", true, "file", "handle 99 is not a File key"),
@@ -229,6 +230,8 @@ fn host_boundary_rejects_bad_input() {
         (good_alloc, "i32.const 7 call $clock_key drop i64.const 0", true, "file", "handle 7 is not a Warden"),
         (good_alloc, "i32.const 0 call $file_key drop i64.const 0", true, "none", "grants no File access"),
         (good_alloc, "i32.const 0 call $net_key drop i64.const 0", true, "file", "grants no Net access"),
+        (good_alloc, "i32.const 0 call $clock_key drop i64.const 0", true, "none", "grants no Clock access"),
+        (good_alloc, "i32.const 0 call $random_key drop i64.const 0", true, "none", "grants no Random access"),
         (good_alloc, "i32.const 0 call $fetch", true, "file", "is not a Net key"),
         // Text pointers and lengths outside memory
         (good_alloc, "i32.const 65534 call $print i64.const 0", true, "file", "is not a Text in memory"),

@@ -1,0 +1,11 @@
+# With the Random key granted (--allow-random on the CLI, the allow-random header here),
+# the program may roll a die. Without it, random_key is refused like reject_clock_not_granted.sen.
+# allow-random
+# expect: main() = 1
+
+fn main(warden: Warden) -> Int uses Random:
+    let die = roll(random_key(warden))
+    if die >= 1:
+        if die <= 6:
+            return 1
+    return 0

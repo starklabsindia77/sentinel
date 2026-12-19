@@ -142,10 +142,10 @@ When the host allows `examples/notes.txt`, `main()` prints the file and returns 
 ## Running a program
 
 ```
-sentinel run app.sen [--allow-file path]
+sentinel run app.sen [--allow-file path] [--allow-clock] [--allow-random]
 ```
 
-This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". From the repo, use `cargo run -- run app.sen ...`.
+This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags, and refuses everything by default: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access". Flags can come in any order; a second `--allow-file` is a usage error. From the repo, use `cargo run -- run app.sen ...`.
 
 ## Example
 
@@ -159,4 +159,4 @@ fn fact(n: Int) -> Int:
 
 `fact(10)` returns 3628800.
 
-More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), `# prints: line` gives one line that running `main` must print (in order, one header per line), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`.
+More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), `# prints: line` gives one line that running `main` must print (in order, one header per line), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`, and `# allow-clock` / `# allow-random` grant those keys, like the CLI flags.

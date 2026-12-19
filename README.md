@@ -76,7 +76,7 @@ cargo run -- run examples/read_allowed_file.sen --allow-file examples/notes.txt
 
 `sentinel run app.sen` compiles `app.sen`, runs its `main`, and prints what the program printed. On any error (rejected by the checker, refused by the host, bad arguments) it prints the error and exits with status 1.
 
-Keys come only from flags. `--allow-file path` lets the program's File key read that one file. Without the flag the host grants no File access, so the same program is refused:
+Keys come only from flags, and everything is refused by default. `--allow-file path` lets the program's File key read that one file. `--allow-clock` and `--allow-random` let it have Clock and Random keys. Without a flag the host refuses that kind of key, so the same program is refused:
 
 ```
 $ sentinel run examples/read_allowed_file.sen
@@ -127,7 +127,6 @@ The project hasn't had an outside security review yet. Treat it as a research pr
 - Lists and loops
 - `read` taking a path checked against the File key (it reads the one file the host allows)
 - Network access (the host refuses every Net key; there is no `--allow-net`)
-- Flags for Clock and Random (the host issues those keys to any program today)
 - More than one `--allow-file`, or passing arguments to `main`
 - Freeing memory (Text and Result values are never freed)
 - Plain `/` still traps on zero; `examples/safe_div.sen` shows a `Result`-returning version

@@ -216,18 +216,27 @@ fn check_source(source: &str) -> Result<usize, String> {
     Ok(functions.len())
 }
 
-const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>]";
+const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]";
 
-/// `sentinel run app.sen [--allow-file path]`: compile and run `main`, return what it printed.
-/// Keys come only from flags: without --allow-file the host grants no File access.
+/// `sentinel run app.sen [flags]`: compile and run `main`, return what it printed.
+/// Keys come only from flags: without one, the host refuses that kind of key.
 fn cli(args: &[String]) -> Result<String, String> {
-    let (file, allowed) = match args {
-        [cmd, file] if cmd == "run" => (file, None),
-        [cmd, file, flag, path] if cmd == "run" && flag == "--allow-file" => (file, Some(path)),
-        _ => return Err(USAGE.to_string()),
-    };
+    let [cmd, file, flags @ ..] = args else { return Err(USAGE.to_string()) };
+    if cmd != "run" {
+        return Err(USAGE.to_string());
+    }
+    let mut host = Host::default();
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        match flag.as_str() {
+            // a second --allow-file is a usage error: a File key covers exactly one file
+            "--allow-file" if host.file.is_none() => host.file = Some(flags.next().ok_or(USAGE)?.into()),
+            "--allow-clock" => host.clock = true,
+            "--allow-random" => host.random = true,
+            _ => return Err(USAGE.to_string()),
+        }
+    }
     let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {}", file, e))?;
-    let host = allowed.map_or_else(Host::default, Host::allowing_file);
     compile_and_run_output(&source, "main", &[], host).map(|(_, out)| out)
 }
 
@@ -296,8 +305,14 @@ mod tests {
     #[test]
     fn clock_and_random_keys_work() {
         let src = "fn main(warden: Warden) -> Int uses Clock, Random:\n    let die = roll(random_key(warden))\n    if now(clock_key(warden)) > 1700000000:\n        return die\n    return 0\n";
-        let die = compile_and_run(src, "main", &[]).unwrap();
+        let both = || Host::default().allow_clock().allow_random();
+        let die = compile_and_run_with(src, "main", &[], both()).unwrap();
         assert!((1..=6).contains(&die), "{die}");
+        // deny by default: each key kind needs its own grant
+        let err = compile_and_run_with(src, "main", &[], Host::default().allow_clock()).unwrap_err();
+        assert!(err.contains("grants no Random access"), "{err}");
+        let err = compile_and_run_with(src, "main", &[], Host::default().allow_random()).unwrap_err();
+        assert!(err.contains("grants no Clock access"), "{err}");
     }
 
     // Hand-written wasm, so the type checker is bypassed: the host still checks every handle.
@@ -307,7 +322,7 @@ mod tests {
              (import \"sentinel\" \"read\" (func $read (param i32) (result i32)))\n\
              (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} call $read i64.extend_i32_u))"
         );
-        run(&wat, "f", &[], Host::allowing_file(notes()))
+        run(&wat, "f", &[], Host::allowing_file(notes()).allow_clock())
     }
 
     #[test]
@@ -620,7 +635,13 @@ mod tests {
             let mut checks = 0;
             // `# allow-file: notes.txt` lets this example's File key read examples/notes.txt.
             let allowed = src.lines().find_map(|l| l.strip_prefix("# allow-file: ")).map(|f| dir.join(f));
-            let host = || allowed.clone().map_or_else(Host::default, Host::allowing_file);
+            // `# allow-clock` / `# allow-random` grant those keys, like the CLI flags.
+            let host = || {
+                let mut h = allowed.clone().map_or_else(Host::default, Host::allowing_file);
+                h.clock = src.lines().any(|l| l == "# allow-clock");
+                h.random = src.lines().any(|l| l == "# allow-random");
+                h
+            };
             for line in src.lines() {
                 if let Some(rest) = line.strip_prefix("# expect: ") {
                     let (call, want) = rest.split_once(" = ").unwrap();
@@ -660,12 +681,21 @@ mod tests {
         assert!(out.starts_with("Sentinel notes:"), "{}", out);
         let err = cli(&args(&["run", "examples/read_allowed_file.sen"])).unwrap_err();
         assert_eq!(err, "runtime: this host grants no File access");
+        // Clock and Random are deny-by-default too, and flags may come in any order.
+        let err = cli(&args(&["run", "examples/roll_granted.sen"])).unwrap_err();
+        assert_eq!(err, "runtime: this host grants no Random access");
+        assert!(cli(&args(&["run", "examples/roll_granted.sen", "--allow-clock", "--allow-random"])).is_ok());
+        let out = cli(&args(&["run", "examples/read_allowed_file.sen", "--allow-random", "--allow-file", "examples/notes.txt"])).unwrap();
+        assert!(out.starts_with("Sentinel notes:"), "{}", out);
     }
 
     #[test]
     fn cli_rejects_bad_args_and_bad_programs() {
         assert!(cli(&args(&[])).unwrap_err().starts_with("usage:"));
         assert!(cli(&args(&["run", "a.sen", "--allow-net", "x"])).unwrap_err().starts_with("usage:"));
+        assert!(cli(&args(&["run", "a.sen", "--allow-file"])).unwrap_err().starts_with("usage:"));
+        let two = ["run", "a.sen", "--allow-file", "x", "--allow-file", "y"];
+        assert!(cli(&args(&two)).unwrap_err().starts_with("usage:"), "a File key covers one file");
         assert!(cli(&args(&["run", "examples/no_such.sen"])).unwrap_err().starts_with("cannot read"));
         let err = cli(&args(&["run", "examples/plugin_phones_home.sen", "--allow-file", "examples/notes.txt"])).unwrap_err();
         assert!(err.contains("needs the Net key"), "{}", err);

@@ -1,0 +1,6 @@
+# Type-checks, but nothing granted a Clock key (no --allow-clock), so the host refuses it.
+# Clock and Random are deny-by-default, like File.
+# reject: this host grants no Clock access
+
+fn main(warden: Warden) -> Int uses Clock:
+    return now(clock_key(warden))

@@ -126,12 +126,10 @@ fn compile(source: &str, name: &str) -> Result<String, String> {
         .parse_program()
         .map_err(|e| format!("parse: {}", e))?;
     typeck::check_program(&functions).map_err(|e| format!("type: {}", e))?;
-    let function = functions
-        .iter()
-        .find(|f| f.name == name)
-        .ok_or_else(|| format!("codegen: no function named '{}'", name))?;
-    // The one codegen call: swap for codegen::module_to_wat(&functions) once it lands.
-    codegen::to_wat(function).map_err(|e| format!("codegen: {}", e))
+    if !functions.iter().any(|f| f.name == name) {
+        return Err(format!("codegen: no function named '{}'", name));
+    }
+    codegen::module_to_wat(&functions).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` and call its export `name` with i64 args; traps come back as Err.
@@ -211,6 +209,35 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{check_source, compile_and_run};
+
+    const ADD_TWICE: &str = "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n";
+
+    #[test]
+    fn calls_between_functions_run() {
+        assert_eq!(compile_and_run(ADD_TWICE, "add_twice", &[3, 4]), Ok(14));
+        assert_eq!(compile_and_run(ADD_TWICE, "double", &[5]), Ok(10));
+    }
+
+    #[test]
+    fn call_chains_run() {
+        let src = "fn inc(a: Int, b: Int) -> Int:\n    return a + b\n\nfn twice(a: Int, b: Int) -> Int:\n    return inc(inc(a, b), b)\n\nfn top(a: Int, b: Int) -> Int:\n    return twice(a, b) * twice(b, a)\n";
+        assert_eq!(compile_and_run(src, "twice", &[1, 10]), Ok(21));
+        assert_eq!(compile_and_run(src, "top", &[1, 10]), Ok(21 * 12));
+    }
+
+    #[test]
+    fn key_functions_are_not_compiled() {
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden))\n");
+        let err = compile_and_run(&src, "main", &[]).unwrap_err();
+        assert!(err.contains("key operations are not compiled yet"), "{err}");
+    }
+
+    #[test]
+    fn recursive_factorial_runs() {
+        let src = "fn fact(n: Int) -> Int:\n    if n <= 1:\n        return 1\n    let rest = fact(n - 1)\n    return n * rest\n";
+        assert_eq!(compile_and_run(src, "fact", &[5]), Ok(120));
+        assert_eq!(compile_and_run(src, "fact", &[10]), Ok(3628800));
+    }
 
     const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    return read(file)\n\n";
 

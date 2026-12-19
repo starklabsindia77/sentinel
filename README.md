@@ -4,7 +4,7 @@ Sentinel is a small, statically typed language with Python-style indentation. It
 
 Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.
 
-> Status: early research prototype. The lexer, parser, and type checker work. Code generation only covers integer arithmetic so far.
+> Status: early research prototype. Functions, `Int`, `Bool`, `let`, `if`/`else` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked but not compiled yet. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ## Permission keys
 
@@ -79,11 +79,11 @@ cargo test
 | `src/main.rs` | Lexer, demo runner, tests |
 | `src/parser.rs` | Builds functions: parameters, return types, `uses`, `return`, arithmetic, calls |
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
-| `src/codegen.rs` | Emits WebAssembly text for `Int` arithmetic and `return` |
+| `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`, `let`, `if`/`else`, calls |
 
 ## Not built yet
 
-- Compiling calls between functions, and key operations (`read`, `fetch`, `now`, `roll`, key creation)
+- Compiling key operations (`read`, `fetch`, `now`, `roll`, key creation)
 - A `Result` type so programs can handle their own failures
-- `let` bindings, text, lists, loops, real file access
+- Text, lists, loops, real file access
 - Handling division by zero, which currently traps at runtime

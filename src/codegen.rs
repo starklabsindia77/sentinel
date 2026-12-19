@@ -29,6 +29,13 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $n
     i32.add
     global.set $rt.heap
+    ;; a size that wraps the 32-bit heap pointer would hand out memory already in use
+    global.get $rt.heap
+    local.get $p
+    i32.lt_u
+    if
+      unreachable
+    end
     block
       loop
         global.get $rt.heap

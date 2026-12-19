@@ -192,3 +192,80 @@ fn key_bypass_attempts_are_rejected() {
         assert!(err.contains(want), "error {err:?} does not mention {want:?} for:\n{src}");
     }
 }
+
+/// A hand-written module against the host imports, for what Sentinel source cannot express.
+fn host_module(alloc_body: &str, exports_memory: bool, main_body: &str) -> String {
+    let memory = if exports_memory { r#"(memory (export "rt.memory") 1)"# } else { "(memory 1)" };
+    format!(
+        r#"(module
+  (import "sentinel" "file_key" (func $file_key (param i32) (result i32)))
+  (import "sentinel" "net_key" (func $net_key (param i32) (result i32)))
+  (import "sentinel" "clock_key" (func $clock_key (param i32) (result i32)))
+  (import "sentinel" "read" (func $read (param i32) (result i32)))
+  (import "sentinel" "print" (func $print (param i32)))
+  (import "sentinel" "fetch" (func $fetch (param i32) (result i64)))
+  (import "sentinel" "now" (func $now (param i32) (result i64)))
+  (import "sentinel" "roll" (func $roll (param i32) (result i64)))
+  {memory}
+  (func (export "rt.alloc") (param $n i32) (result i32) {alloc_body})
+  (func (export "main") (result i64) {main_body}))"#
+    )
+}
+
+/// Bad handles, bad Text pointers and lengths, and a hostile allocator give clean errors, never a panic.
+#[test]
+fn host_boundary_rejects_bad_input() {
+    let good_alloc = "i32.const 1024";
+    let file = || Host::allowing_file("examples/notes.txt");
+    let cases: &[(&str, &str, bool, &str, &str)] = &[
+        // (alloc body, main body, exports memory, file host?, expected error)
+        (good_alloc, "i32.const 99 call $read drop i64.const 0", true, "file", "handle 99 is not a File key"),
+        (good_alloc, "i32.const -1 call $read drop i64.const 0", true, "file", "handle -1 is not a File key"),
+        (good_alloc, "i32.const 0x80000000 call $read drop i64.const 0", true, "file", "is not a File key"),
+        (good_alloc, "i32.const 0 call $read drop i64.const 0", true, "file", "handle 0 is not a File key"),
+        (good_alloc, "i32.const 0 call $now", true, "file", "handle 0 is not a Clock key"),
+        (good_alloc, "i32.const 0 call $clock_key call $roll", true, "file", "is not a Random key"),
+        (good_alloc, "i32.const 0 call $file_key call $file_key drop i64.const 0", true, "file", "handle 1 is not a Warden"),
+        (good_alloc, "i32.const 7 call $clock_key drop i64.const 0", true, "file", "handle 7 is not a Warden"),
+        (good_alloc, "i32.const 0 call $file_key drop i64.const 0", true, "none", "grants no File access"),
+        (good_alloc, "i32.const 0 call $net_key drop i64.const 0", true, "file", "grants no Net access"),
+        (good_alloc, "i32.const 0 call $fetch", true, "file", "is not a Net key"),
+        // Text pointers and lengths outside memory
+        (good_alloc, "i32.const 65534 call $print i64.const 0", true, "file", "is not a Text in memory"),
+        (good_alloc, "i32.const -1 call $print i64.const 0", true, "file", "is not a Text in memory"),
+        (good_alloc, "i32.const 0 i32.const -1 i32.store i32.const 0 call $print i64.const 0", true, "file", "is not a Text in memory"),
+        (good_alloc, "i32.const 0 i32.const 65533 i32.store i32.const 0 call $print i64.const 0", true, "file", "is not a Text in memory"),
+        (good_alloc, "i32.const 0 call $print i64.const 0", false, "file", "exports no memory"),
+        // an allocator that lies or fails
+        ("i32.const 70000", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "out of bounds"),
+        ("i32.const -4", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "out of bounds"),
+        ("unreachable", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "unreachable"),
+    ];
+    for (alloc, body, mem, host, want) in cases {
+        let wat = host_module(alloc, *mem, body);
+        let host = if *host == "file" { file() } else { Host::default() };
+        let err = run(&wat, "main", &[], host).expect_err(body);
+        assert!(err.contains(want), "{body}: error {err:?} does not mention {want:?}");
+    }
+    // A Text exactly filling memory is fine.
+    let wat = host_module(good_alloc, true, "i32.const 0 i32.const 65532 i32.store i32.const 0 call $print i64.const 0");
+    assert_eq!(run(&wat, "main", &[], file()), Ok(0));
+}
+
+/// The runtime's bump allocator: sizes that would wrap or pass 4 GiB trap instead of handing out
+/// memory that overlaps live values.
+#[test]
+fn huge_allocations_trap() {
+    let wat = compile("fn main() -> Int:\n    return 0\n", "main").unwrap();
+    let probe = |body: &str| {
+        let module = format!("{}  (func (export \"probe\") (result i64) {body}))\n", wat.trim_end().strip_suffix(')').unwrap());
+        run(&module, "probe", &[], Host::default())
+    };
+    // -1 is 4 GiB - 1 as an unsigned size: the heap pointer would wrap back below live data.
+    let err = probe("i32.const 8 call $rt.alloc drop i32.const -1 call $rt.alloc drop i64.const 0").unwrap_err();
+    assert!(err.contains("unreachable"), "{err}");
+    let err = probe("i32.const 0x7ffffff0 call $rt.alloc drop i32.const 0x7ffffff0 call $rt.alloc drop i64.const 0").unwrap_err();
+    assert!(err.contains("unreachable"), "{err}");
+    // Ordinary allocations never overlap.
+    assert_eq!(probe("i32.const 8 call $rt.alloc i32.const 8 call $rt.alloc i32.sub i64.extend_i32_s"), Ok(-8));
+}

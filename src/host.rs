@@ -72,7 +72,9 @@ fn text_at(c: &mut Caller<'_, Host>, ptr: i32) -> Result<Vec<u8>, Error> {
 /// Copies `bytes` into fresh memory from the module's own allocator.
 fn put(c: &mut Caller<'_, Host>, bytes: &[u8]) -> Result<i32, Error> {
     let alloc = c.get_export("rt.alloc").and_then(|e| e.into_func()).ok_or_else(|| Error::msg("module exports no allocator"))?;
-    let ptr = alloc.typed::<i32, i32>(&*c)?.call(&mut *c, bytes.len() as i32)?;
+    // wasm32 memory holds under 4 GiB; a larger size must not be truncated into a small allocation
+    let n = i32::try_from(bytes.len()).map_err(|_| Error::msg("value too large for wasm memory"))?;
+    let ptr = alloc.typed::<i32, i32>(&*c)?.call(&mut *c, n)?;
     memory(c)?.write(&mut *c, ptr as u32 as usize, bytes)?;
     Ok(ptr)
 }
@@ -102,7 +104,8 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, b"file not found".to_vec()),
             Err(e) => (1, e.to_string().into_bytes()),
         };
-        let text = put(&mut c, &[&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat())?;
+        let len = u32::try_from(bytes.len()).map_err(|_| Error::msg("file too large for wasm memory"))?;
+        let text = put(&mut c, &[&len.to_le_bytes()[..], &bytes].concat())?;
         put(&mut c, &[tag.to_le_bytes(), (text as u32).to_le_bytes(), [0; 4]].concat())
     })?;
     // print needs no key: it writes only to the host's own output buffer.

@@ -48,17 +48,31 @@ pub struct Parser {
     tokens: Vec<Token>,
     lines: Vec<usize>,
     pos: usize,
+    /// How deep the blocks and expressions being parsed are nested; see `deeper`.
+    depth: usize,
 }
+
+/// Later stages walk the tree recursively, so the parser caps its depth: past this a program
+/// is an error instead of a stack overflow that would abort the whole process.
+const MAX_DEPTH: usize = 200;
 
 impl Parser {
     pub fn new(tokens: Vec<(Token, usize)>) -> Self {
         let (tokens, lines) = tokens.into_iter().unzip();
-        Parser { tokens, lines, pos: 0 }
+        Parser { tokens, lines, pos: 0, depth: 0 }
     }
 
     /// The line of the current token (the last line at end of file).
     fn line(&self) -> usize {
         self.lines.get(self.pos).or(self.lines.last()).copied().unwrap_or(1)
+    }
+
+    fn deeper(&mut self) -> Result<(), String> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(format!("nested more than {} deep", MAX_DEPTH));
+        }
+        Ok(())
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -166,6 +180,7 @@ impl Parser {
 
     // `: Newline Indent stmt* Dedent`
     fn parse_block(&mut self) -> Result<Vec<Stmt>, String> {
+        self.deeper()?;
         self.expect(Token::Symbol(':'))?;
         self.expect(Token::Newline)?;
         self.expect(Token::Indent)?;
@@ -173,6 +188,7 @@ impl Parser {
         loop {
             if self.peek() == Some(&Token::Dedent) {
                 self.pos += 1;
+                self.depth -= 1;
                 return Ok(body);
             }
             if self.peek().is_none() {
@@ -255,14 +271,17 @@ impl Parser {
 
     // Comparisons bind looser than + and -, and do not chain.
     fn parse_expr(&mut self) -> Result<Expr, String> {
-        let left = self.parse_sum()?;
+        let base = self.depth;
+        self.deeper()?;
+        let mut expr = self.parse_sum()?;
         if let Some(Token::Compare(op)) = self.peek() {
             let op = op.clone();
             self.pos += 1;
             let right = self.parse_sum()?;
-            return Ok(Expr::Compare { op, left: Box::new(left), right: Box::new(right) });
+            expr = Expr::Compare { op, left: Box::new(expr), right: Box::new(right) };
         }
-        Ok(left)
+        self.depth = base;
+        Ok(expr)
     }
 
     fn parse_sum(&mut self) -> Result<Expr, String> {
@@ -272,6 +291,7 @@ impl Parser {
                 Some(Token::Symbol(c)) if *c == '+' || *c == '-' => *c,
                 _ => break,
             };
+            self.deeper()?;
             self.pos += 1;
             let right = self.parse_term()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
@@ -280,16 +300,19 @@ impl Parser {
     }
 
     fn parse_term(&mut self) -> Result<Expr, String> {
+        let base = self.depth;
         let mut left = self.parse_atom()?;
         loop {
             let op = match self.peek() {
                 Some(Token::Symbol(c)) if *c == '*' || *c == '/' => *c,
                 _ => break,
             };
+            self.deeper()?;
             self.pos += 1;
             let right = self.parse_atom()?;
             left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
         }
+        self.depth = base;
         Ok(left)
     }
 

@@ -2,6 +2,8 @@ mod parser;
 mod typeck;
 mod codegen;
 mod host;
+#[cfg(test)]
+mod stress;
 
 
 use parser::Parser;

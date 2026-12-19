@@ -34,7 +34,7 @@
     },
     "keyword": {
       "patterns": [
-        { "match": "\\b(if|else|match|return)\\b", "name": "keyword.control.sentinel" },
+        { "match": "\\b(if|else|match|for|in|return)\\b", "name": "keyword.control.sentinel" },
         { "match": "\\b(fn|let|uses)\\b", "name": "keyword.other.sentinel" },
         { "match": "\\b(ok|err)\\b(?=\\s*\\()", "name": "support.function.result.sentinel" }
       ]
@@ -44,7 +44,7 @@
       "name": "storage.modifier.key.sentinel"
     },
     "type": {
-      "match": "\\b(Int|Bool|Text|Result)\\b",
+      "match": "\\b(Int|Bool|Text|Result|List)\\b",
       "name": "support.type.sentinel"
     },
     "constant": {

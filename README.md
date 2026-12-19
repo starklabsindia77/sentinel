@@ -4,7 +4,7 @@ Sentinel is a small, statically typed language with Python-style indentation. It
 
 Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.
 
-> Status: early research prototype. Functions, `Int`, `Bool`, `let`, `if`/`else` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked but not compiled yet. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
+> Status: early research prototype. Functions, `Int`, `Bool`, `let`, `if`/`else` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ## Permission keys
 

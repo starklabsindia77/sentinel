@@ -1,0 +1,1 @@
+Sentinel notes: the one file the example host lets a File key read.

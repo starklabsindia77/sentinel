@@ -17,7 +17,7 @@ fn add(a: Int, b: Int) -> Int:
 |------|---------|-------------|
 | `Int` | 64-bit signed integer | `i64` |
 | `Bool` | `true` or `false` | `i32` |
-| `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | type-checked only |
+| `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
 
@@ -45,12 +45,34 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
 - Calls: `f(a, b)`.
 
-## Permission keys (type-checked, not compiled yet)
+## Permission keys
 
 - `Warden` may only be a parameter of `main`. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.
 - Using a key (`read(file)`, `fetch(net)`, `now(clock)`, `roll(random)`) or creating one requires that key in the function's `uses` list.
 - A caller must list every key its callees use. Keys can be passed down, but never invented. An `Int` is never a key.
-- Code generation currently refuses any function that uses keys, with "key operations are not compiled yet".
+
+### At runtime
+
+The type checker decides who may hold a key. The host (the Rust program running the wasm) decides what a key may do.
+
+- A key is an `i32` handle into a table the host owns. Wasm code never sees what a key covers, and a handle the host did not issue, or one of the wrong kind, makes the call fail.
+- `main`'s Warden is issued by the host when the program starts. Callers don't pass it in.
+- `file_key(warden)` gives a File key for the one file the host allows. If the host allows no file, the call fails with "this host grants no File access".
+- `read(file)` returns the file's length in bytes. It will return the text once `Text` exists.
+- `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6.
+- The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
+- Runtime failures are traps for now. They become `Err` values once `Result` exists.
+
+```
+fn read_note(file: File) -> Int uses File:
+    return read(file)
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    return read_note(file)
+```
+
+When the host allows `examples/notes.txt`, `main()` returns that file's size in bytes. When the host allows no file, the same program fails at `file_key`.
 
 ## Example
 
@@ -64,4 +86,4 @@ fn fact(n: Int) -> Int:
 
 `fact(10)` returns 3628800.
 
-More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`), and `cargo test` checks every one.
+More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`.

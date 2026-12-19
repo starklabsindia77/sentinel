@@ -1,10 +1,12 @@
 mod parser;
 mod typeck;
 mod codegen;
+mod host;
 
 
 use parser::Parser;
-use wasmtime::{Engine, Instance, Module, Store, Val};
+use host::Host;
+use wasmtime::{Engine, Linker, Module, Store, Val};
 
 
 #[derive(Debug, PartialEq)]
@@ -134,13 +136,17 @@ fn compile(source: &str, name: &str) -> Result<String, String> {
     codegen::module_to_wat(&functions).map_err(|e| format!("codegen: {}", e))
 }
 
-/// Instantiate `wat` and call its export `name` with i64 args; traps come back as Err.
-fn run(wat: &str, name: &str, args: &[i64]) -> Result<i64, String> {
-    let rt = |e: wasmtime::Error| format!("runtime: {}", e);
+/// Instantiate `wat` against `host` and call its export `name` with i64 args.
+/// Traps, including a key the host refuses, come back as Err.
+fn run(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<i64, String> {
+    let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
     let engine = Engine::default();
     let module = Module::new(&engine, wat).map_err(rt)?;
-    let mut store = Store::new(&engine, ());
-    let instance = Instance::new(&mut store, &module, &[]).map_err(rt)?;
+    let mut linker = Linker::new(&engine);
+    host::link(&mut linker).map_err(rt)?;
+    host.start();
+    let mut store = Store::new(&engine, host);
+    let instance = linker.instantiate(&mut store, &module).map_err(rt)?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
@@ -154,7 +160,12 @@ fn run(wat: &str, name: &str, args: &[i64]) -> Result<i64, String> {
 
 #[allow(dead_code)] // used by tests; main prints the wat between the two stages
 fn compile_and_run(source: &str, name: &str, args: &[i64]) -> Result<i64, String> {
-    run(&compile(source, name)?, name, args)
+    compile_and_run_with(source, name, args, Host::default())
+}
+
+#[allow(dead_code)] // used by tests
+fn compile_and_run_with(source: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
+    run(&compile(source, name)?, name, args, host)
 }
 
 fn check_source(source: &str) -> Result<usize, String> {
@@ -182,7 +193,7 @@ fn run_add() {
         }
     };
     println!("{}", wat);
-    match run(&wat, "add", &[7, 5]) {
+    match run(&wat, "add", &[7, 5], Host::default()) {
         Ok(result) => println!("add(7, 5) = {}\n", result),
         Err(message) => println!("{}\n", message),
     }
@@ -210,7 +221,8 @@ fn main() {
 }
 #[cfg(test)]
 mod tests {
-    use super::{check_source, compile_and_run};
+    use super::{check_source, compile_and_run, compile_and_run_with, run};
+    use crate::host::Host;
 
     const ADD_TWICE: &str = "fn double(a: Int) -> Int:\n    return a * 2\n\nfn add_twice(a: Int, b: Int) -> Int:\n    return double(a) + double(b)\n";
 
@@ -227,11 +239,54 @@ mod tests {
         assert_eq!(compile_and_run(src, "top", &[1, 10]), Ok(21 * 12));
     }
 
+    fn notes() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/notes.txt")
+    }
+
     #[test]
-    fn key_functions_are_not_compiled() {
+    fn allowed_file_is_read() {
+        let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    let file = file_key(warden)\n    return read_note(file)\n");
+        let len = std::fs::metadata(notes()).unwrap().len() as i64;
+        assert_eq!(compile_and_run_with(&src, "main", &[], Host::allowing_file(notes())), Ok(len));
+    }
+
+    #[test]
+    fn file_key_fails_when_host_grants_no_file() {
         let src = format!("{READ_NOTE}fn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden))\n");
         let err = compile_and_run(&src, "main", &[]).unwrap_err();
-        assert!(err.contains("key operations are not compiled yet"), "{err}");
+        assert!(err.contains("grants no File access"), "{err}");
+    }
+
+    #[test]
+    fn net_key_is_refused_at_runtime() {
+        let src = "fn main(warden: Warden) -> Int uses Net:\n    return fetch(net_key(warden))\n";
+        let err = compile_and_run(src, "main", &[]).unwrap_err();
+        assert!(err.contains("grants no Net access"), "{err}");
+    }
+
+    #[test]
+    fn clock_and_random_keys_work() {
+        let src = "fn main(warden: Warden) -> Int uses Clock, Random:\n    let die = roll(random_key(warden))\n    if now(clock_key(warden)) > 1700000000:\n        return die\n    return 0\n";
+        let die = compile_and_run(src, "main", &[]).unwrap();
+        assert!((1..=6).contains(&die), "{die}");
+    }
+
+    // Hand-written wasm, so the type checker is bypassed: the host still checks every handle.
+    fn call_read_with(handle: i32) -> Result<i64, String> {
+        let wat = format!(
+            "(module (import \"sentinel\" \"clock_key\" (func $clock_key (param i32) (result i32)))\n\
+             (import \"sentinel\" \"read\" (func $read (param i32) (result i64)))\n\
+             (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} call $read))"
+        );
+        run(&wat, "f", &[], Host::allowing_file(notes()))
+    }
+
+    #[test]
+    fn forged_and_wrong_kind_handles_fail() {
+        assert!(call_read_with(0).unwrap_err().contains("handle 0 is not a File key")); // the Warden
+        assert!(call_read_with(1).unwrap_err().contains("handle 1 is not a File key")); // a Clock key
+        assert!(call_read_with(99).unwrap_err().contains("handle 99 is not a File key")); // never issued
+        assert!(call_read_with(-1).unwrap_err().contains("is not a File key"));
     }
 
     #[test]
@@ -326,7 +381,7 @@ mod tests {
         let functions = super::Parser::new(tokens).parse_program().unwrap();
         super::typeck::check_program(&functions).unwrap();
         let wat = super::codegen::to_wat(&functions[0]).unwrap();
-        assert_eq!(super::run(&wat, "area", &[6, 7]).unwrap(), 43);
+        assert_eq!(super::run(&wat, "area", &[6, 7], Host::default()).unwrap(), 43);
     }
 
     const MAX: &str = "fn max(a: Int, b: Int) -> Int:\n    if a > b:\n        return a\n    else:\n        return b\n";
@@ -340,8 +395,10 @@ mod tests {
     fn call<P: wasmtime::WasmParams, R: wasmtime::WasmResults>(wat: &str, name: &str, args: P) -> R {
         let engine = wasmtime::Engine::default();
         let module = wasmtime::Module::new(&engine, wat).unwrap();
-        let mut store = wasmtime::Store::new(&engine, ());
-        let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
+        let mut linker = wasmtime::Linker::new(&engine);
+        crate::host::link(&mut linker).unwrap();
+        let mut store = wasmtime::Store::new(&engine, Host::default());
+        let instance = linker.instantiate(&mut store, &module).unwrap();
         let func = instance.get_typed_func::<P, R>(&mut store, name).unwrap();
         func.call(&mut store, args).unwrap()
     }
@@ -349,8 +406,8 @@ mod tests {
     #[test]
     fn max_runs_both_branches() {
         let wat = compile(MAX);
-        assert_eq!(super::run(&wat, "max", &[7, 5]), Ok(7));
-        assert_eq!(super::run(&wat, "max", &[2, 9]), Ok(9));
+        assert_eq!(super::run(&wat, "max", &[7, 5], Host::default()), Ok(7));
+        assert_eq!(super::run(&wat, "max", &[2, 9], Host::default()), Ok(9));
     }
 
     #[test]
@@ -465,7 +522,8 @@ mod tests {
     }
 
     /// Runs every examples/*.sen. Header lines say what to check:
-    /// `# expect: name(1, 2) = 3` compiles and runs it; `# reject: text` needs an error containing text.
+    /// `# expect: name(1, 2) = 3` compiles and runs it; `# reject: text` needs an error containing text,
+    /// from the type checker or from running `main`.
     #[test]
     fn examples_behave_as_their_headers_say() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
@@ -478,15 +536,22 @@ mod tests {
             let src = std::fs::read_to_string(&path).unwrap();
             let file = path.file_name().unwrap().to_string_lossy();
             let mut checks = 0;
+            // `# allow-file: notes.txt` lets this example's File key read examples/notes.txt.
+            let allowed = src.lines().find_map(|l| l.strip_prefix("# allow-file: ")).map(|f| dir.join(f));
+            let host = || allowed.clone().map_or_else(Host::default, Host::allowing_file);
             for line in src.lines() {
                 if let Some(rest) = line.strip_prefix("# expect: ") {
                     let (call, want) = rest.split_once(" = ").unwrap();
                     let (name, args) = call.trim_end_matches(')').split_once('(').unwrap();
                     let args: Vec<i64> = args.split(',').filter(|a| !a.trim().is_empty()).map(|a| a.trim().parse().unwrap()).collect();
-                    assert_eq!(compile_and_run(&src, name, &args), Ok(want.parse().unwrap()), "{file}: {rest}");
+                    assert_eq!(compile_and_run_with(&src, name, &args, host()), Ok(want.parse().unwrap()), "{file}: {rest}");
                     checks += 1;
                 } else if let Some(text) = line.strip_prefix("# reject: ") {
-                    let err = check_source(&src).expect_err(&format!("{file} should be rejected"));
+                    // Rejected by the type checker, or else at runtime when main runs.
+                    let err = check_source(&src)
+                        .err()
+                        .or_else(|| compile_and_run_with(&src, "main", &[], host()).err())
+                        .unwrap_or_else(|| panic!("{file} should be rejected"));
                     assert!(err.contains(text), "{file}: error {err:?} does not mention {text:?}");
                     checks += 1;
                 }

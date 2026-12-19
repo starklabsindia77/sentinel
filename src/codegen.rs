@@ -1,7 +1,18 @@
 use crate::parser::{Expr, Function, Stmt};
 
-const KEY_TYPES: [&str; 5] = ["File", "Net", "Clock", "Random", "Warden"];
-const KEYS_NOT_COMPILED: &str = "key operations are not compiled yet";
+use crate::host::{IMPORTS, WARDEN};
+
+// Key builtins become host imports: (name, wasm params, wasm result). Keys are i32 handles.
+const BUILTINS: [(&str, &str, &str); 8] = [
+    ("read", "i32", "i64"),
+    ("fetch", "i32", "i64"),
+    ("now", "i32", "i64"),
+    ("roll", "i32", "i64"),
+    ("file_key", "i32", "i32"),
+    ("net_key", "i32", "i32"),
+    ("clock_key", "i32", "i32"),
+    ("random_key", "i32", "i32"),
+];
 
 pub fn to_wat(function: &Function) -> Result<String, String> {
     module_to_wat(std::slice::from_ref(function))
@@ -10,6 +21,11 @@ pub fn to_wat(function: &Function) -> Result<String, String> {
 /// One module holding every function, each exported under its own name.
 pub fn module_to_wat(functions: &[Function]) -> Result<String, String> {
     let mut module = String::from("(module\n");
+    for (name, param, result) in BUILTINS {
+        module.push_str(&format!(
+            "  (import \"{IMPORTS}\" \"{name}\" (func ${name} (param {param}) (result {result})))\n"
+        ));
+    }
     for function in functions {
         module.push_str(&emit_function(function, functions)?);
     }
@@ -18,13 +34,15 @@ pub fn module_to_wat(functions: &[Function]) -> Result<String, String> {
 }
 
 fn emit_function(function: &Function, functions: &[Function]) -> Result<String, String> {
-    if !function.uses.is_empty() {
-        return Err(KEYS_NOT_COMPILED.to_string());
-    }
     let mut params = String::new();
+    let mut locals = String::new();
+    let mut body = String::new();
     for param in &function.params {
-        if KEY_TYPES.contains(&param.ty.as_str()) {
-            return Err(KEYS_NOT_COMPILED.to_string());
+        // The Warden is not passed in by the caller: it is always the host's handle 0 (only main has one).
+        if param.ty == "Warden" {
+            locals.push_str(&format!(" (local ${} i32)", param.name));
+            body.push_str(&format!("i32.const {}\n    local.set ${}\n    ", WARDEN, param.name));
+            continue;
         }
         let ty = wasm_type(&param.ty)
             .map_err(|ty| format!("parameter '{}' has type {}, which is not compiled yet", param.name, ty))?;
@@ -35,9 +53,7 @@ fn emit_function(function: &Function, functions: &[Function]) -> Result<String, 
         None => String::new(),
     };
 
-    let mut locals = String::new();
-    let mut body = String::new();
-    emit_block(&function.body, functions, &mut locals, &mut body)?;
+    emit_block(&function.body, function, functions, &mut locals, &mut body)?;
     // Wasm cannot see that every path returned (the type checker guarantees it), so
     // mark the fall-through after an if/else as unreachable to satisfy validation.
     if function.return_type.is_some() {
@@ -59,21 +75,19 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     match ty {
         "Int" => Ok("i64"),
         "Bool" => Ok("i32"),
+        "File" | "Net" | "Clock" | "Random" | "Warden" => Ok("i32"),
         other => Err(other),
     }
 }
 
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
-fn emit_block(stmts: &[Stmt], functions: &[Function], locals: &mut String, out: &mut String) -> Result<(), String> {
+fn emit_block(stmts: &[Stmt], function: &Function, functions: &[Function], locals: &mut String, out: &mut String) -> Result<(), String> {
     for stmt in stmts {
         match stmt {
             Stmt::Let { name, ty, value } => {
-                // shortcut: unannotated lets guess Bool only from literal/comparison shape; a Bool-typed
-                // variable or Bool call copied into an unannotated let fails wasm validation. Upgrade: pass types from typeck.
                 let wasm_ty = match ty.as_deref() {
                     Some(t) => wasm_type(t).map_err(|t| format!("let '{}': type {} is not compiled yet", name, t))?,
-                    None if matches!(value, Expr::Bool(_) | Expr::Compare { .. }) => "i32",
-                    None => "i64",
+                    None => guess_type(value, function, functions),
                 };
                 locals.push_str(&format!(" (local ${} {})", name, wasm_ty));
                 emit_expr(value, functions, out)?;
@@ -86,14 +100,29 @@ fn emit_block(stmts: &[Stmt], functions: &[Function], locals: &mut String, out: 
             Stmt::If { cond, then_body, else_body } => {
                 emit_expr(cond, functions, out)?;
                 out.push_str("if\n    ");
-                emit_block(then_body, functions, locals, out)?;
+                emit_block(then_body, function, functions, locals, out)?;
                 out.push_str("else\n    ");
-                emit_block(else_body, functions, locals, out)?;
+                emit_block(else_body, function, functions, locals, out)?;
                 out.push_str("end\n    ");
             }
         }
     }
     Ok(())
+}
+
+// shortcut: an unannotated let's type is guessed from the value's shape; a let copied from another
+// unannotated Bool or key let still guesses i64 and fails wasm validation. Upgrade: pass types from typeck.
+fn guess_type(value: &Expr, function: &Function, functions: &[Function]) -> &'static str {
+    let named = |ty: &str| wasm_type(ty).unwrap_or("i64");
+    match value {
+        Expr::Bool(_) | Expr::Compare { .. } => "i32",
+        Expr::Var(name) => function.params.iter().find(|p| &p.name == name).map_or("i64", |p| named(&p.ty)),
+        Expr::Call { name, .. } => match functions.iter().find(|f| &f.name == name) {
+            Some(f) => f.return_type.as_deref().map_or("i64", named),
+            None => BUILTINS.iter().find(|b| b.0 == name).map_or("i64", |b| b.2),
+        },
+        _ => "i64",
+    }
 }
 
 fn emit_expr(expr: &Expr, functions: &[Function], out: &mut String) -> Result<(), String> {
@@ -102,11 +131,12 @@ fn emit_expr(expr: &Expr, functions: &[Function], out: &mut String) -> Result<()
         Expr::Bool(b) => out.push_str(&format!("i32.const {}\n    ", *b as i32)),
         Expr::Var(name) => out.push_str(&format!("local.get ${}\n    ", name)),
         Expr::Call { name, args } => {
-            // Anything that is not a user function is a key builtin (read, fetch, file_key, ...).
-            if !functions.iter().any(|f| &f.name == name) {
-                return Err(KEYS_NOT_COMPILED.to_string());
-            }
-            for arg in args {
+            // A user function's Warden parameter is not a wasm parameter, so its argument is not pushed.
+            let callee = functions.iter().find(|f| &f.name == name);
+            for (index, arg) in args.iter().enumerate() {
+                if callee.is_some_and(|f| f.params.get(index).is_some_and(|p| p.ty == "Warden")) {
+                    continue;
+                }
                 emit_expr(arg, functions, out)?;
             }
             out.push_str(&format!("call ${}\n    ", name));

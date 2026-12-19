@@ -1,0 +1,5 @@
+# Type-checks, but this host grants no file, so asking for a File key fails at runtime.
+# reject: this host grants no File access
+
+fn main(warden: Warden) -> Int uses File:
+    return read(file_key(warden))

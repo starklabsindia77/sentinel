@@ -1,0 +1,10 @@
+# The host lets File keys read examples/notes.txt only; read returns its byte length.
+# allow-file: notes.txt
+# expect: main() = 68
+
+fn read_note(file: File) -> Int uses File:
+    return read(file)
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    return read_note(file)

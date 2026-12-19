@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t">
+  <title id="t">Sentinel</title>
+  <!-- Shield: the guard. Keyhole: nothing gets in without a key. -->
+  <path d="M64 6 L114 22 V58 C114 92 92 114 64 122 C36 114 14 92 14 58 V22 Z" fill="#0b6e4f"/>
+  <path d="M64 16 L104 29 V58 C104 86 86 104 64 111 C42 104 24 86 24 58 V29 Z" fill="none" stroke="#7fd1b9" stroke-width="3" opacity=".55"/>
+  <circle cx="64" cy="54" r="14" fill="#fbfbf9"/>
+  <path d="M57 62 L51 92 H77 L71 62 Z" fill="#fbfbf9"/>
+</svg>

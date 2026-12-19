@@ -182,6 +182,10 @@ sentinel run app.sen [--allow-file path] [--allow-clock] [--allow-random]
 
 This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags, and refuses everything by default: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access". Flags can come in any order; a second `--allow-file` is a usage error. From the repo, use `cargo run -- run app.sen ...`.
 
+## Formatting
+
+`sentinel fmt app.sen` prints the canonical layout: 4 spaces per block level, single spaces around operators and after commas, no space before `(` in a call, one blank line between functions, no trailing whitespace. Comments are kept; a comment on its own line moves to the indentation of the code below it. `--write` rewrites the file and `--check` exits 1 if it isn't formatted. Formatting never changes the program's tokens.
+
 ## Example
 
 ```

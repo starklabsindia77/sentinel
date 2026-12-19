@@ -112,6 +112,16 @@ Every `examples/*.sen` is also a test: its header comments say what it should re
 
 The project hasn't had an outside security review yet. Treat it as a research prototype, not a sandbox to rely on. [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) covers what the keys guarantee, what they don't, what you have to trust, and how to report a vulnerability.
 
+## Tooling
+
+```bash
+sentinel fmt app.sen           # print app.sen in canonical layout
+sentinel fmt app.sen --write   # rewrite it in place
+sentinel fmt app.sen --check   # exit 1 if it isn't formatted (CI runs this on examples/)
+```
+
+The formatter fixes indentation (4 spaces per block), spacing around operators and after commas, blank lines (one between functions, no runs of blanks) and trailing whitespace. It keeps `#` comments. It never changes what a program means: before it returns, it lexes its output again and refuses to write anything if the tokens differ from the input's.
+
 ## Layout
 
 | File | Role |
@@ -120,6 +130,7 @@ The project hasn't had an outside security review yet. Treat it as a research pr
 | `src/parser.rs` | Builds functions: parameters, return types, `uses`, `return`, arithmetic, calls |
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
+| `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
 | `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
 
 ## Not built yet

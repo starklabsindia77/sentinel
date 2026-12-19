@@ -12,3 +12,5 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
+      - name: Examples are formatted
+        run: for f in examples/*.sen; do cargo run -q -- fmt "$f" --check || exit 1; done

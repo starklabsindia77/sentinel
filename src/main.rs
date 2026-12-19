@@ -2,6 +2,7 @@ mod parser;
 mod typeck;
 mod codegen;
 mod host;
+mod fmt;
 #[cfg(test)]
 mod stress;
 
@@ -216,11 +217,14 @@ fn check_source(source: &str) -> Result<usize, String> {
     Ok(functions.len())
 }
 
-const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]";
+const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]\n       sentinel fmt <file.sen> [--write | --check]";
 
 /// `sentinel run app.sen [flags]`: compile and run `main`, return what it printed.
 /// Keys come only from flags: without one, the host refuses that kind of key.
 fn cli(args: &[String]) -> Result<String, String> {
+    if args.first().is_some_and(|c| c == "fmt") {
+        return fmt::cli(&args[1..]);
+    }
     let [cmd, file, flags @ ..] = args else { return Err(USAGE.to_string()) };
     if cmd != "run" {
         return Err(USAGE.to_string());
@@ -684,8 +688,9 @@ mod tests {
             if path.extension().is_none_or(|e| e != "sen") {
                 continue;
             }
-            let src = std::fs::read_to_string(&path).unwrap();
             let file = path.file_name().unwrap().to_string_lossy();
+            // Checked as formatted, so formatting provably keeps every header passing; CI's fmt --check keeps the files formatted.
+            let src = crate::fmt::format(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{file}: {e}"));
             let mut checks = 0;
             // `# allow-file: notes.txt` lets this example's File key read examples/notes.txt.
             let allowed = src.lines().find_map(|l| l.strip_prefix("# allow-file: ")).map(|f| dir.join(f));

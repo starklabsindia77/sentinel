@@ -238,6 +238,22 @@ fn check_block(
                     always_returns = true;
                 }
             }
+            StmtKind::For { var, start, end, body } => {
+                for bound in [start, end] {
+                    let found = type_of(bound, &scope, uses, table).map_err(at)?;
+                    if found != Type::Int {
+                        return Err(at(format!("range bounds must be Int, found {:?}", found)));
+                    }
+                }
+                // Like a match arm's name: visible only in the body, but unique in the function.
+                if declared.insert(var.clone(), Type::Int).is_some() {
+                    return Err(at(format!("'{}' is already declared", var)));
+                }
+                let mut loop_scope = scope.clone();
+                loop_scope.insert(var.clone(), Type::Int);
+                // The body may run zero times, so a return inside it never covers every path.
+                check_block(body, return_type, loop_scope, declared, uses, table)?;
+            }
             StmtKind::Expr(expr) => match expr {
                 Expr::Call { name, args } => {
                     call_type(name, args, &scope, uses, table).map_err(at)?;

@@ -31,6 +31,8 @@ pub enum StmtKind {
     Expr(Expr),
     /// `match value:` with an `ok(ok_name):` arm, then an `err(err_name):` arm.
     Match { value: Expr, ok_name: String, ok_body: Vec<Stmt>, err_name: String, err_body: Vec<Stmt> },
+    /// `for var in range(start, end):`, counting up from start while below end.
+    For { var: String, start: Expr, end: Expr, body: Vec<Stmt> },
 }
 
 #[derive(Debug)]
@@ -227,6 +229,23 @@ impl Parser {
             let (err_name, err_body) = self.parse_arm("err")?;
             self.expect(Token::Dedent)?;
             return Ok(StmtKind::Match { value, ok_name, ok_body, err_name, err_body });
+        }
+        if self.peek() == Some(&Token::Keyword("for".to_string())) {
+            self.pos += 1;
+            let var = self.expect_ident()?;
+            self.expect(Token::Keyword("in".to_string()))?;
+            // Only `range(start, end)`: no `while`, so every loop has a count the compiler can see.
+            if self.peek() != Some(&Token::Ident("range".to_string())) {
+                return Err(format!("for needs range(start, end), found {:?}", self.peek()));
+            }
+            self.pos += 1;
+            self.expect(Token::Symbol('('))?;
+            let start = self.parse_expr()?;
+            self.expect(Token::Symbol(','))?;
+            let end = self.parse_expr()?;
+            self.expect(Token::Symbol(')'))?;
+            let body = self.parse_block()?;
+            return Ok(StmtKind::For { var, start, end, body });
         }
         if self.peek() == Some(&Token::Keyword("let".to_string())) {
             self.pos += 1;

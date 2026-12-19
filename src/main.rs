@@ -150,7 +150,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "true" | "false")
 }
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
@@ -560,6 +560,28 @@ mod tests {
         // A match returns only if both arms do.
         assert!(ok("fn f(r: Result(Int)) -> Int:\n    match r:\n        ok(v):\n            return v\n        err(e):\n            print(e)\n").is_err());
         assert!(ok("fn ok(a: Int) -> Int:\n    return a\n").is_err());
+    }
+
+    #[test]
+    fn for_loop_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        ok("fn f(n: Int) -> Int:\n    for i in range(0, n):\n        print(\"x\")\n    return n\n").unwrap();
+        // Bounds are Int; only range(start, end) is a loop; there is no while.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, true):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f(t: Text) -> Int:\n    for i in range(t, 3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    for i in count(3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    while true:\n        print(\"x\")\n    return 0\n").is_err());
+        // The counter is scoped to the body, unique in the function, and not visible in its own bounds.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, 3):\n        print(\"x\")\n    return i\n").is_err());
+        assert!(ok("fn f(i: Int) -> Int:\n    for i in range(0, 3):\n        print(\"x\")\n    return 0\n").is_err());
+        assert!(ok("fn f() -> Int:\n    for i in range(0, i):\n        print(\"x\")\n    return 0\n").is_err());
+        // A loop may run zero times, so a return inside it does not cover every path.
+        assert!(ok("fn f() -> Int:\n    for i in range(0, 3):\n        return i\n").is_err());
+        // Key rules still apply inside the body.
+        assert!(ok("fn f(warden: Warden) -> Int:\n    for i in range(0, 3):\n        let k = file_key(warden)\n    return 0\n").is_err());
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        if i * 3 > 10:\n            return i\n    return 0 - 1\n", "f", &[0, 100]), Ok(4));
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        return i\n    return 0 - 1\n", "f", &[7, 7]), Ok(-1));
+        assert_eq!(compile_and_run("fn f(a: Int, b: Int) -> Int:\n    for i in range(a, b):\n        return i\n    return 0 - 1\n", "f", &[9223372036854775806, 9223372036854775807]), Ok(9223372036854775806));
     }
 
     #[test]

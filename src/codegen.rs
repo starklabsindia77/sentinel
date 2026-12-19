@@ -268,6 +268,20 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 emit_block(err_body, cx, locals, out)?;
                 out.push_str("end\n    ");
             }
+            StmtKind::For { var, start, end, body } => {
+                // Both bounds are read once, before the first pass, and nothing can assign to the
+                // counter, so the pass count is fixed at entry. `i < end` before `+ 1` means no overflow.
+                let end_local = format!("{var}.end");
+                locals.push_str(&format!(" (local ${var} i64) (local ${end_local} i64)"));
+                emit_expr(start, cx, out)?;
+                out.push_str(&format!("local.set ${var}\n    "));
+                emit_expr(end, cx, out)?;
+                out.push_str(&format!(
+                    "local.set ${end_local}\n    block\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
+                ));
+                emit_block(body, cx, locals, out)?;
+                out.push_str(&format!("local.get ${var}\n    i64.const 1\n    i64.add\n    local.set ${var}\n    br 0\n    end\n    end\n    "));
+            }
             StmtKind::Expr(expr) => {
                 emit_expr(expr, cx, out)?;
                 let returns_nothing = match expr {

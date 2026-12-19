@@ -1,0 +1,7 @@
+# A loop's counter is visible only inside its body.
+# reject: line 7: unknown name 'i'
+
+fn main() -> Int:
+    for i in range(0, 3):
+        print("in the loop")
+    return i

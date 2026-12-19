@@ -118,6 +118,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         // print needs no key: its output goes only to the host.
         "print" => Some(Builtin { needs: None, params: vec![Type::Text], returns: None }),
         "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
+        // Division the program can handle: a zero divisor or an overflow is an err, not a trap.
+        "div" => Some(Builtin { needs: None, params: vec![Type::Int, Type::Int], returns: Some(Type::Result(Payload::Int)) }),
         "read" => key(Type::File, Type::File, Type::Result(Payload::Text)),
         "fetch" => key(Type::Net, Type::Net, Type::Int),
         "now" => key(Type::Clock, Type::Clock, Type::Int),

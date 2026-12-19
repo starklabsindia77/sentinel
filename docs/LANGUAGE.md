@@ -50,7 +50,8 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 ## Expressions
 
 - Integer literals, `true`, `false`, and names.
-- `+ - * /` on `Int`, with the usual precedence. Division by zero is a runtime trap.
+- `+ - * /` on `Int`, with the usual precedence. `/` by zero, or the minimum Int divided by `-1`, is a runtime trap that stops the program. Use `div` to handle those cases instead.
+- `div(a, b)` gives a `Result(Int)`: `ok(a / b)`, or `err("division by zero")`, or `err("division overflow")` for the minimum Int divided by `-1`. It needs no key. The quotient rounds toward zero, like `/`.
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
 - Calls: `f(a, b)`.
 

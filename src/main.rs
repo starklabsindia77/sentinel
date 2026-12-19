@@ -679,9 +679,23 @@ mod tests {
 
     #[test]
     fn division_by_zero_traps_as_err() {
-        let src = "fn div(a: Int, b: Int) -> Int:\n    return a / b\n";
-        let err = compile_and_run(src, "div", &[1, 0]).unwrap_err();
+        let src = "fn quot(a: Int, b: Int) -> Int:\n    return a / b\n";
+        let err = compile_and_run(src, "quot", &[1, 0]).unwrap_err();
         assert!(err.starts_with("runtime: "), "{}", err);
+    }
+
+    #[test]
+    fn div_returns_err_instead_of_trapping() {
+        // Returns the quotient, or 1000 + the length of the err message.
+        let src = "fn f(a: Int, b: Int) -> Int:\n    match div(a, b):\n        ok(q):\n            return q\n        err(e):\n            return 1000 + len(e)\n";
+        assert_eq!(compile_and_run(src, "f", &[-7, 2]), Ok(-3));
+        assert_eq!(compile_and_run(src, "f", &[5, 0]), Ok(1000 + "division by zero".len() as i64));
+        assert_eq!(compile_and_run(src, "f", &[i64::MIN, -1]), Ok(1000 + "division overflow".len() as i64));
+        assert_eq!(compile_and_run(src, "f", &[i64::MIN, 1]), Ok(i64::MIN));
+        assert!(check_source("fn f() -> Int:\n    return div(1, 2)\n").is_err()); // a Result, not an Int
+        assert!(check_source("fn f() -> Result(Int):\n    return div(1, true)\n").is_err());
+        assert!(check_source("fn f() -> Result(Int):\n    return div(1)\n").is_err());
+        assert!(check_source("fn div(a: Int, b: Int) -> Int:\n    return 0\n").is_err());
     }
 
     /// Runs every examples/*.sen. Header lines say what to check:

@@ -104,6 +104,36 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     i32.mul
     i32.add
     i64.load offset=4)
+  ;; div(a, b): err for a zero divisor and for MIN / -1, the two cases where i64.div_s traps
+  (func $rt.div (param $a i64) (param $b i64) (param $zero i32) (param $overflow i32) (result i32)
+    local.get $b
+    i64.eqz
+    if
+      i32.const 1
+      local.get $zero
+      i64.extend_i32_u
+      call $rt.cell
+      return
+    end
+    local.get $b
+    i64.const -1
+    i64.eq
+    local.get $a
+    i64.const -9223372036854775808
+    i64.eq
+    i32.and
+    if
+      i32.const 1
+      local.get $overflow
+      i64.extend_i32_u
+      call $rt.cell
+      return
+    end
+    i32.const 0
+    local.get $a
+    local.get $b
+    i64.div_s
+    call $rt.cell)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -419,6 +449,13 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             out.push_str("i32.load\n    i64.extend_i32_u\n    ");
         }
         Expr::Call { name, args } if cx.records.iter().any(|r| &r.name == name) => emit_cells(args, cx, out)?,
+        Expr::Call { name, args } if name == "div" => {
+            emit_expr(&args[0], cx, out)?;
+            emit_expr(&args[1], cx, out)?;
+            emit_expr(&Expr::Str("division by zero".to_string()), cx, out)?;
+            emit_expr(&Expr::Str("division overflow".to_string()), cx, out)?;
+            out.push_str("call $rt.div\n    ");
+        }
         Expr::Call { name, args } if name == "ok" || name == "err" => {
             out.push_str(if name == "ok" { "i32.const 0\n    " } else { "i32.const 1\n    " });
             emit_expr(&args[0], cx, out)?;

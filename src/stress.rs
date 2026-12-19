@@ -202,6 +202,7 @@ fn key_bypass_attempts_are_rejected() {
         ("only a record has fields, found File", format!("{main_file}    return file_key(warden).n\n")),
         ("built-in name and cannot be a record", format!("record File:\n    n: Int\n\n{main_file}    return 0\n")),
         ("built-in name and cannot be a record", "record file_key:\n    n: Int\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("expected Int, found File", format!("{main_file}    let q = div(file_key(warden), 1)\n    return 0\n")),
         // a key made or used inside a loop body still needs uses; a loop counter is never a key
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    for i in range(0, 2):\n        let f = file_key(warden)\n    return 0\n".into()),
         ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i)\n    return 0\n")),

@@ -1,3 +1,5 @@
+<p align="center"><img src="site/logo.svg" width="112" alt="Sentinel logo: a shield with a keyhole"></p>
+
 # Sentinel
 
 [![CI](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/starklabsindia77/sentinel/actions/workflows/ci.yml)

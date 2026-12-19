@@ -145,6 +145,7 @@ fn run(wat: &str, name: &str, args: &[i64]) -> Result<i64, String> {
         .ok_or_else(|| "runtime: result is not an i64".to_string())
 }
 
+#[allow(dead_code)] // used by tests; main prints the wat between the two stages
 fn compile_and_run(source: &str, name: &str, args: &[i64]) -> Result<i64, String> {
     run(&compile(source, name)?, name, args)
 }

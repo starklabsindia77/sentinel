@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentinel: a security-first programming language</title>
+<meta name="description" content="Sentinel is a small, statically typed language that compiles to WebAssembly. Programs can't touch files, the network, the clock or randomness without a permission key.">
+<style>
+  :root {
+    --bg: #fbfbf9; --fg: #1c1d1f; --muted: #5d6066; --line: #e3e3de;
+    --accent: #0b6e4f; --accent-soft: #e6f2ed; --code-bg: #16181d; --code-fg: #e8e8e3;
+    --kw: #7fd1b9; --key: #f2c46d; --str: #e9a27f; --cm: #8a8f98;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111317; --fg: #e8e8e3; --muted: #a1a5ad; --line: #2a2d33; --accent: #5cc8a3; --accent-soft: #17302a; --code-bg: #0b0c0f; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 17px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); }
+  main { max-width: 760px; margin: 0 auto; padding: 0 20px 64px; }
+  header { padding: 56px 0 24px; }
+  h1 { font-size: 2.6rem; line-height: 1.1; margin: 0 0 12px; letter-spacing: -0.02em; }
+  h2 { font-size: 1.35rem; margin: 48px 0 12px; }
+  .lede { font-size: 1.2rem; color: var(--muted); margin: 0 0 20px; }
+  .badge { display: inline-block; font-size: .8rem; padding: 2px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); margin-bottom: 16px; }
+  .links a { margin-right: 18px; font-weight: 600; text-decoration: none; }
+  .links a:hover { text-decoration: underline; }
+  code { font: .92em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  p code, li code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+  pre { position: relative; background: var(--code-bg); color: var(--code-fg); padding: 16px 72px 16px 18px; border-radius: 10px; overflow-x: auto; margin: 10px 0 18px; }
+  pre code { font-size: .88rem; line-height: 1.55; }
+  .kw { color: var(--kw); } .key { color: var(--key); font-weight: 600; } .str { color: var(--str); } .cm { color: var(--cm); }
+  .tabs { display: flex; gap: 6px; margin-top: 8px; }
+  .tabs button { font: inherit; font-size: .9rem; padding: 6px 14px; border: 1px solid var(--line); background: transparent; color: var(--fg); border-radius: 8px 8px 0 0; cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--code-bg); color: var(--code-fg); border-color: var(--code-bg); }
+  .panel pre { margin-top: 0; border-top-left-radius: 0; }
+  .copy { position: absolute; top: 8px; right: 8px; font: inherit; font-size: .75rem; padding: 3px 9px; border-radius: 6px; border: 1px solid #3a3e46; background: #23262d; color: var(--code-fg); cursor: pointer; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card b { display: block; margin-bottom: 4px; }
+  .card span { color: var(--muted); font-size: .95rem; }
+  .note { color: var(--muted); font-size: .92rem; }
+  footer { border-top: 1px solid var(--line); margin-top: 56px; padding-top: 18px; color: var(--muted); font-size: .9rem; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <span class="badge">v0.1.0 · early research prototype · Apache 2.0</span>
+    <h1>Sentinel</h1>
+    <p class="lede">A small, statically typed language that compiles to WebAssembly. A Sentinel program can't touch files, the network, the clock or randomness unless it is handed a <strong>permission key</strong>.</p>
+    <nav class="links" aria-label="Project links">
+      <a href="https://github.com/starklabsindia77/sentinel">GitHub</a>
+      <a href="https://github.com/starklabsindia77/sentinel/releases/latest">Downloads</a>
+      <a href="https://github.com/starklabsindia77/sentinel/blob/main/docs/LANGUAGE.md">Language guide</a>
+      <a href="https://github.com/starklabsindia77/sentinel/blob/main/docs/SECURITY_MODEL.md">Security model</a>
+    </nav>
+  </header>
+
+  <h2 id="install">Install</h2>
+  <div class="tabs" role="tablist" aria-label="Operating system">
+    <button role="tab" id="tab-unix" aria-controls="panel-unix" aria-selected="true">macOS / Linux</button>
+    <button role="tab" id="tab-win" aria-controls="panel-win" aria-selected="false" tabindex="-1">Windows</button>
+  </div>
+  <div class="panel" id="panel-unix" role="tabpanel" aria-labelledby="tab-unix">
+    <pre><code>curl -LsSf https://github.com/starklabsindia77/sentinel/releases/latest/download/sentinel-installer.sh | sh</code></pre>
+  </div>
+  <div class="panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" hidden>
+    <pre><code>irm https://github.com/starklabsindia77/sentinel/releases/latest/download/sentinel-installer.ps1 | iex</code></pre>
+  </div>
+  <p class="note">Installs <code>sentinel</code> into <code>~/.cargo/bin</code>. No Rust needed. Prefer a file? Download an archive for your system from the <a href="https://github.com/starklabsindia77/sentinel/releases/latest">releases page</a>. Binaries aren't code-signed yet, so your OS may warn about an unknown publisher. From source: <code>cargo install --git https://github.com/starklabsindia77/sentinel</code>.</p>
+
+  <h2 id="first-program">Your first program</h2>
+  <p>Save this as <code>hello.sen</code>:</p>
+<pre><code><span class="kw">fn</span> main(warden: <span class="key">Warden</span>) -&gt; Int:
+    print(<span class="str">"Hello from Sentinel"</span>)
+    <span class="kw">return</span> 0</code></pre>
+  <p>Run it:</p>
+  <pre><code>sentinel run hello.sen</code></pre>
+  <p>Every program starts at <code>main</code>, which receives the one starting key, <code>Warden</code>. <code>print</code> needs no key.</p>
+
+  <h2 id="keys">Permission keys</h2>
+  <div class="grid">
+    <div class="card"><b>Warden</b><span>The only starting key. Only <code>main</code> gets it, and it's the only way to make other keys.</span></div>
+    <div class="card"><b>File · Net · Clock · Random</b><span>One key kind per outside resource a program might reach.</span></div>
+    <div class="card"><b>uses</b><span>Every function lists the keys it needs. Callers list their callees' keys too.</span></div>
+    <div class="card"><b>No forging</b><span>Keys can be passed down, never invented. The host checks every key at runtime.</span></div>
+  </div>
+<pre><code><span class="kw">fn</span> read_note(file: <span class="key">File</span>) -&gt; Result(Text) <span class="kw">uses</span> <span class="key">File</span>:
+    <span class="kw">return</span> read(file)
+
+<span class="kw">fn</span> main(warden: <span class="key">Warden</span>) -&gt; Int <span class="kw">uses</span> <span class="key">File</span>:
+    <span class="kw">match</span> read_note(file_key(warden)):
+        ok(text):
+            print(text)
+            <span class="kw">return</span> 0
+        err(e):
+            print(<span class="str">"could not read: "</span> + e)
+            <span class="kw">return</span> 1</code></pre>
+
+  <h2 id="grants">Everything is refused by default</h2>
+  <p>The person running a program decides what it may touch, on the command line:</p>
+<pre><code>sentinel run notes.sen --allow-file notes.txt   <span class="cm"># may read this one file</span>
+sentinel run game.sen --allow-random            <span class="cm"># may use randomness</span>
+sentinel run timer.sen --allow-clock            <span class="cm"># may read the clock</span></code></pre>
+  <p>Without the flag, the same program is refused at runtime: <code>error: runtime: this host grants no File access</code>. Network access is always refused in this version.</p>
+
+  <h2 id="checker">Caught before it runs</h2>
+  <p>A function that uses a key without listing it in <code>uses</code> is rejected by the type checker:</p>
+<pre><code><span class="kw">fn</span> peek(file: <span class="key">File</span>) -&gt; Result(Text):
+    <span class="kw">return</span> read(file)
+<span class="cm"># error: line 2: 'read' needs the File key, which this function does not list in uses
+<span class="cm">#        (add uses File after its return type)</span></code></pre>
+  <p>So a plugin that secretly tries to reach the network can't even compile unless its signature says <code>uses Net</code>. Anyone reviewing it sees that first.</p>
+
+  <h2 id="status">Status</h2>
+  <p>Sentinel is an early research prototype. It has functions, <code>Int</code>, <code>Bool</code>, <code>Text</code>, <code>Result</code>, lists, records, bounded <code>for</code> loops and a small standard library. It ships with a formatter (<code>sentinel fmt</code>), a VS Code syntax extension and fuzz and stress tests. There are no classes or generics yet. The compiler is written in Rust and runs programs in <a href="https://wasmtime.dev">Wasmtime</a>.</p>
+
+  <footer>
+    Sentinel is open source under the Apache 2.0 license. <a href="https://github.com/starklabsindia77/sentinel">Source on GitHub</a> · <a href="https://github.com/starklabsindia77/sentinel/issues">Report an issue</a>
+  </footer>
+</main>
+<script>
+  const tabs = [...document.querySelectorAll('[role=tab]')];
+  function select(tab, focus) {
+    tabs.forEach(t => {
+      const on = t === tab;
+      t.setAttribute('aria-selected', on);
+      t.tabIndex = on ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+    if (focus) tab.focus();
+  }
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => select(t, true));
+    t.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') select(tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length], true);
+    });
+  });
+  if (/Win/.test(navigator.platform)) select(tabs[1], false);
+  document.querySelectorAll('pre').forEach(pre => {
+    const b = document.createElement('button');
+    b.className = 'copy'; b.type = 'button'; b.textContent = 'Copy';
+    b.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(pre.querySelector('code').innerText);
+      b.textContent = 'Copied'; setTimeout(() => b.textContent = 'Copy', 1500);
+    });
+    pre.appendChild(b);
+  });
+</script>
+</body>
+</html>

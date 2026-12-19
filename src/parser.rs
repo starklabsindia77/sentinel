@@ -10,6 +10,14 @@ pub struct Function {
     pub body: Vec<Stmt>,
 }
 
+/// `record Name:` and one `field: Type` per indented line.
+#[derive(Debug)]
+pub struct Record {
+    pub line: usize,
+    pub name: String,
+    pub fields: Vec<Param>,
+}
+
 #[derive(Debug)]
 pub struct Param {
     pub name: String,
@@ -48,6 +56,8 @@ pub enum Expr {
     List(Vec<Expr>),
     /// `list[index]`
     Index { list: Box<Expr>, index: Box<Expr> },
+    /// `value.field`
+    Field { value: Box<Expr>, field: String },
 }
 
 pub struct Parser {
@@ -168,12 +178,17 @@ impl Parser {
         }
     }
 
-    pub fn parse_program(&mut self) -> Result<Vec<Function>, String> {
+    pub fn parse_program(&mut self) -> Result<(Vec<Function>, Vec<Record>), String> {
         let mut functions = Vec::new();
+        let mut records = Vec::new();
         loop {
             self.skip_newlines();
             if self.peek().is_none() {
                 break;
+            }
+            if self.peek() == Some(&Token::Keyword("record".to_string())) {
+                records.push(self.parse_record().map_err(|e| format!("line {}: {}", self.line(), e))?);
+                continue;
             }
             let function = self.parse_function().map_err(|e| format!("line {}: {}", self.line(), e))?;
             functions.push(function);
@@ -181,7 +196,26 @@ impl Parser {
         if functions.is_empty() {
             return Err("no functions found".to_string());
         }
-        Ok(functions)
+        Ok((functions, records))
+    }
+
+    fn parse_record(&mut self) -> Result<Record, String> {
+        let line = self.line();
+        self.pos += 1;
+        let name = self.expect_ident()?;
+        self.expect(Token::Symbol(':'))?;
+        self.expect(Token::Newline)?;
+        self.expect(Token::Indent)?;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::Dedent) {
+            let field = self.expect_ident()?;
+            self.expect(Token::Symbol(':'))?;
+            let ty = self.parse_type()?;
+            self.expect(Token::Newline)?;
+            fields.push(Param { name: field, ty });
+        }
+        self.pos += 1;
+        Ok(Record { line, name, fields })
     }
 
     // `: Newline Indent stmt* Dedent`
@@ -339,18 +373,26 @@ impl Parser {
         Ok(left)
     }
 
-    // A value, then any number of `[index]` after it.
+    // A value, then any number of `[index]` and `.field` after it.
     fn parse_atom(&mut self) -> Result<Expr, String> {
         let mut expr = self.parse_primary()?;
-        while self.peek() == Some(&Token::Symbol('[')) {
+        loop {
+            let symbol = match self.peek() {
+                Some(Token::Symbol(c)) if *c == '[' || *c == '.' => *c,
+                _ => return Ok(expr),
+            };
             // Counted like `+`, so a long `x[0][0]...` chain can't build a tree too deep to walk.
             self.deeper()?;
             self.pos += 1;
+            if symbol == '.' {
+                let field = self.expect_ident()?;
+                expr = Expr::Field { value: Box::new(expr), field };
+                continue;
+            }
             let index = self.parse_expr()?;
             self.expect(Token::Symbol(']'))?;
             expr = Expr::Index { list: Box::new(expr), index: Box::new(index) };
         }
-        Ok(expr)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, String> {

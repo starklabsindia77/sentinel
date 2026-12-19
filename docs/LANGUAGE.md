@@ -22,6 +22,7 @@ fn add(a: Int, b: Int) -> Int:
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
 | `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
 | `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
+| a record, like `Point` | named fields, declared with `record` | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
 ## Functions
@@ -123,6 +124,28 @@ return xs[len(xs) - 1]
 - **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
 - A list can't change after it is made: there is no assignment, append or item update. Lists have no `==`, `+` or `print`.
 - Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
+
+## Records
+
+```
+record Point:
+    x: Int
+    y: Int
+
+fn far(p: Point) -> Bool:
+    return p.x * p.x + p.y * p.y > 100
+
+fn main() -> Int:
+    let p = Point(3, 4)
+    return p.x + p.y
+```
+
+- `record Name:` at the top level, then one `field: Type` per indented line. Records can come before or after the functions that use them.
+- Build one with `Name(value, ...)`, giving every field in order. Read a field with `value.field`.
+- A field can hold only `Int`, `Bool` or `Text`: never a key, the Warden, a `List`, a `Result` or another record. `record Stash:` with a `file: File` field is rejected, the same as `List(File)`.
+- Records can't go in a `List` or a `Result` either. They have no `==`, `+` or `print`, and their fields can't change after the record is made.
+- A record's name can't be a built-in type or function name, a function's name, or another record's name. Field names must be unique within a record.
+- Layout: the same as a `List` of its fields, with field offsets fixed at compile time.
 
 ## Loops
 

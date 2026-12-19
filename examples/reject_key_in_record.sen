@@ -1,0 +1,9 @@
+# A key cannot be stored in a record field, the same way it can't go in a List or a Result.
+# reject: line 4: a record field can hold Int, Bool or Text, not 'File'
+
+record Stash:
+    count: Int
+    file: File
+
+fn main(warden: Warden) -> Int uses File:
+    return 0

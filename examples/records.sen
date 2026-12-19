@@ -1,0 +1,30 @@
+# Records: named fields of Int, Bool or Text. Build one with Name(field, ...) in field order,
+# read a field with value.field. A field can never hold a key, a List, a Result or a record.
+# expect: main() = 25
+# expect: area(3, 4) = 12
+# prints: origin is home
+
+record Point:
+    x: Int
+    y: Int
+
+record Place:
+    name: Text
+    home: Bool
+    distance: Int
+
+fn square_of(p: Point) -> Int:
+    return p.x * p.x + p.y * p.y
+
+fn origin() -> Place:
+    return Place("origin", true, 0)
+
+fn area(w: Int, h: Int) -> Int:
+    let corner = Point(w, h)
+    return corner.x * corner.y
+
+fn main() -> Int:
+    let o = origin()
+    if o.home:
+        print(o.name + " is home")
+    return square_of(Point(3, 4)) + origin().distance

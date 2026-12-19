@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::parser::{Expr, Function, Stmt, StmtKind};
+use crate::parser::{Expr, Function, Record, Stmt, StmtKind};
 
 use crate::host::{IMPORTS, WARDEN};
 
@@ -22,6 +22,7 @@ const BUILTINS: [(&str, &str, &str); 9] = [
 /// A Text is a pointer to `[len: i32][bytes]` in linear memory; a Result is a pointer to a
 /// 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err (payload is Text).
 /// A List is a pointer to `[len: i32][item: 8 bytes]...`; i32 items (Bool, Text) are widened to i64.
+/// A record is laid out like a List of its fields, in order; field offsets are known when compiling.
 // shortcut: memory is a bump allocator that never frees; add freeing (or a GC) once programs run long.
 const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
     global.get $rt.heap
@@ -185,17 +186,18 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
 /// local types from the type checker, and the static data that string literals go into.
 struct Cx<'a> {
     functions: &'a [Function],
+    records: &'a [Record],
     locals: &'a HashMap<String, String>,
     data: &'a mut Vec<u8>,
 }
 
 pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<String, String> {
-    module_to_wat(std::slice::from_ref(function), std::slice::from_ref(locals))
+    module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals))
 }
 
 /// One module holding every function, each exported under its own name.
 /// `locals` is the type checker's output, one map per function.
-pub fn module_to_wat(functions: &[Function], locals: &[HashMap<String, String>]) -> Result<String, String> {
+pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>]) -> Result<String, String> {
     let mut module = String::from("(module\n");
     for (name, param, result) in BUILTINS {
         let result = if result.is_empty() { String::new() } else { format!(" (result {result})") };
@@ -206,7 +208,7 @@ pub fn module_to_wat(functions: &[Function], locals: &[HashMap<String, String>])
     let mut data = Vec::new();
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
-        funcs.push_str(&emit_function(function, &mut Cx { functions, locals, data: &mut data })?);
+        funcs.push_str(&emit_function(function, &mut Cx { functions, records, locals, data: &mut data })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
@@ -265,6 +267,8 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
         "Bool" | "Text" => Ok("i32"),
         boxed if boxed.starts_with("Result(") || boxed.starts_with("List(") => Ok("i32"),
         "File" | "Net" | "Clock" | "Random" | "Warden" => Ok("i32"),
+        // Any other name the type checker accepted is a record, held as a pointer.
+        other if other.starts_with(|c: char| c.is_ascii_uppercase()) => Ok("i32"),
         other => Err(other),
     }
 }
@@ -353,7 +357,39 @@ fn expr_wasm_type(expr: &Expr, cx: &Cx) -> &'static str {
         },
         Expr::Bool(_) | Expr::Compare { .. } | Expr::Str(_) | Expr::List(_) => "i32",
         Expr::Index { list, .. } => item_wasm_type(list, cx),
+        Expr::Field { value, field } => field_of(value, field, cx).1,
     }
+}
+
+/// A checked field access: the field's byte offset in its record, and its wasm type.
+fn field_of(value: &Expr, field: &str, cx: &Cx) -> (usize, &'static str) {
+    let record_name = match value {
+        Expr::Var(name) => cx.locals[name].as_str(),
+        Expr::Call { name, .. } => match cx.functions.iter().find(|f| &f.name == name) {
+            Some(f) => f.return_type.as_deref().unwrap_or(""),
+            None => name.as_str(),
+        },
+        _ => "",
+    };
+    cx.records
+        .iter()
+        .find(|r| r.name == record_name)
+        .and_then(|r| r.fields.iter().position(|f| f.name == field).map(|place| (place, &r.fields[place])))
+        .map_or((4, "i64"), |(place, f)| (4 + 8 * place, wasm_type(&f.ty).unwrap_or("i64")))
+}
+
+/// Allocates `[len][8-byte cell]...` and stores each value in turn, leaving the pointer on the stack.
+fn emit_cells(values: &[Expr], cx: &mut Cx, out: &mut String) -> Result<(), String> {
+    out.push_str(&format!("i32.const {}\n    call $rt.list_new\n    ", values.len()));
+    for (index, value) in values.iter().enumerate() {
+        out.push_str(&format!("i32.const {index}\n    "));
+        emit_expr(value, cx, out)?;
+        if expr_wasm_type(value, cx) == "i32" {
+            out.push_str("i64.extend_i32_u\n    ");
+        }
+        out.push_str("call $rt.list_set\n    ");
+    }
+    Ok(())
 }
 
 /// The wasm type of the items of a checked List expression.
@@ -382,6 +418,7 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             emit_expr(&args[0], cx, out)?;
             out.push_str("i32.load\n    i64.extend_i32_u\n    ");
         }
+        Expr::Call { name, args } if cx.records.iter().any(|r| &r.name == name) => emit_cells(args, cx, out)?,
         Expr::Call { name, args } if name == "ok" || name == "err" => {
             out.push_str(if name == "ok" { "i32.const 0\n    " } else { "i32.const 1\n    " });
             emit_expr(&args[0], cx, out)?;
@@ -402,16 +439,12 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             }
             out.push_str(&format!("call ${}\n    ", name));
         }
-        Expr::List(items) => {
-            out.push_str(&format!("i32.const {}\n    call $rt.list_new\n    ", items.len()));
-            for (index, item) in items.iter().enumerate() {
-                out.push_str(&format!("i32.const {index}\n    "));
-                emit_expr(item, cx, out)?;
-                if expr_wasm_type(item, cx) == "i32" {
-                    out.push_str("i64.extend_i32_u\n    ");
-                }
-                out.push_str("call $rt.list_set\n    ");
-            }
+        Expr::List(items) => emit_cells(items, cx, out)?,
+        Expr::Field { value, field } => {
+            let (offset, ty) = field_of(value, field, cx);
+            emit_expr(value, cx, out)?;
+            // An i32 field was widened with its high bytes zero, so its low 4 bytes are the value.
+            out.push_str(&format!("{ty}.load offset={offset}\n    "));
         }
         Expr::Index { list, index } => {
             emit_expr(list, cx, out)?;

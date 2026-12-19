@@ -150,18 +150,18 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "record" | "true" | "false")
 }
 
 /// Lex, parse, type-check and generate wasm text for the function `name`.
 fn compile(source: &str, name: &str) -> Result<String, String> {
     // Lex, parse and type errors start with `line N:`, which says where they are.
-    let functions = Parser::new(lex(source)?).parse_program()?;
-    let locals = typeck::check_program(&functions)?;
+    let (functions, records) = Parser::new(lex(source)?).parse_program()?;
+    let locals = typeck::check_program(&functions, &records)?;
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
-    codegen::module_to_wat(&functions, &locals).map_err(|e| format!("codegen: {}", e))
+    codegen::module_to_wat(&functions, &records, &locals).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
@@ -211,8 +211,8 @@ fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) ->
 #[allow(dead_code)] // used by tests
 fn check_source(source: &str) -> Result<usize, String> {
     let tokens = lex(source)?;
-    let functions = Parser::new(tokens).parse_program()?;
-    typeck::check_program(&functions)?;
+    let (functions, records) = Parser::new(tokens).parse_program()?;
+    typeck::check_program(&functions, &records)?;
     Ok(functions.len())
 }
 
@@ -408,8 +408,8 @@ mod tests {
     #[test]
     fn let_compiles_and_runs() {
         let tokens = super::lex(AREA).unwrap();
-        let functions = super::Parser::new(tokens).parse_program().unwrap();
-        let locals = super::typeck::check_program(&functions).unwrap();
+        let functions = super::Parser::new(tokens).parse_program().unwrap().0;
+        let locals = super::typeck::check_program(&functions, &[]).unwrap();
         let wat = super::codegen::to_wat(&functions[0], &locals[0]).unwrap();
         assert_eq!(super::run(&wat, "area", &[6, 7], Host::default()).unwrap(), 43);
     }
@@ -417,8 +417,8 @@ mod tests {
     const MAX: &str = "fn max(a: Int, b: Int) -> Int:\n    if a > b:\n        return a\n    else:\n        return b\n";
 
     fn compile(src: &str) -> String {
-        let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap();
-        let locals = super::typeck::check_program(&functions).unwrap();
+        let functions = super::Parser::new(super::lex(src).unwrap()).parse_program().unwrap().0;
+        let locals = super::typeck::check_program(&functions, &[]).unwrap();
         super::codegen::to_wat(&functions[0], &locals[0]).unwrap()
     }
 
@@ -614,6 +614,33 @@ mod tests {
         let texts = "fn f(i: Int) -> Int:\n    let xs = [\"a\", \"bcd\"]\n    let flags = [false, true]\n    if flags[i]:\n        return len(xs[i])\n    return 0\n";
         assert_eq!(compile_and_run(texts, "f", &[1]), Ok(3));
         assert_eq!(compile_and_run(texts, "f", &[0]), Ok(0));
+    }
+
+    #[test]
+    fn record_rules() {
+        let ok = |src: &str| check_source(src).map(|_| ()).map_err(|e| format!("{e}\n{src}"));
+        let point = "record P:\n    x: Int\n    ok: Bool\n\n";
+        ok(&format!("{point}fn f(p: P) -> Bool:\n    return p.ok\n")).unwrap();
+        ok(&format!("{point}fn f() -> P:\n    return P(1, true)\n")).unwrap();
+        // Fields are given in order with matching types, and must exist.
+        assert!(ok(&format!("{point}fn f() -> P:\n    return P(true, 1)\n")).is_err());
+        assert!(ok(&format!("{point}fn f() -> P:\n    return P(1)\n")).is_err());
+        assert!(ok(&format!("{point}fn f(p: P) -> Int:\n    return p.z\n")).is_err());
+        assert!(ok(&format!("{point}fn f(p: P) -> Int:\n    return p.ok\n")).is_err());
+        assert!(ok("fn f(n: Int) -> Int:\n    return n.x\n").is_err());
+        // Names are unique across records, functions and built-ins; fields are unique in a record.
+        assert!(ok(&format!("{point}{point}fn f() -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn P() -> Int:\n    return 0\n")).is_err());
+        assert!(ok("record Int:\n    x: Int\n\nfn f() -> Int:\n    return 0\n").is_err());
+        assert!(ok("record R:\n    x: Int\n    x: Bool\n\nfn f() -> Int:\n    return 0\n").is_err());
+        // Fields hold Int, Bool or Text only; records don't go in Lists or Results, and have no ==.
+        assert!(ok(&format!("{point}record Q:\n    p: P\n\nfn f() -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f(l: List(P)) -> Int:\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f() -> Int:\n    let r = ok(P(1, true))\n    return 0\n")).is_err());
+        assert!(ok(&format!("{point}fn f(a: P, b: P) -> Bool:\n    return a == b\n")).is_err());
+        let src = format!("record T:\n    a: Int\n    s: Text\n    b: Bool\n\nfn make(n: Int) -> T:\n    return T(n, \"abc\", n > 0)\n\nfn f(n: Int) -> Int:\n    let t = make(n)\n    if t.b:\n        return t.a + len(t.s) + len(make(0).s)\n    return t.a\n");
+        assert_eq!(compile_and_run(&src, "f", &[5]), Ok(11));
+        assert_eq!(compile_and_run(&src, "f", &[-2]), Ok(-2));
     }
 
     #[test]

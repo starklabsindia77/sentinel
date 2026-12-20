@@ -1,0 +1,13 @@
+# prompt: Make a banner: the words joined with " | ", with `width` "=" characters on each side,
+# prompt: separated from the words by one space. A width of 0 or less means no "=" and no space.
+# signature: fn banner(words: List(Text), width: Int) -> Text
+# expect: banner(["a", "b"], 3) = "=== a | b ==="
+# expect: banner(["solo"], 1) = "= solo ="
+# expect: banner(["x", "y", "z"], 0) = "x | y | z"
+
+fn banner(words: List(Text), width: Int) -> Text:
+    let middle = join(words, " | ")
+    if width <= 0:
+        return middle
+    let side = repeat_text("=", width)
+    return side + " " + middle + " " + side

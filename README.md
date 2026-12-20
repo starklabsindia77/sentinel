@@ -217,6 +217,7 @@ Sentinel's start-up is about 4 ms; that includes compiling the program and its s
 | `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
 | `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
 | `bench/` | Speed comparison with C, JavaScript and Python (`python3 bench/run.py`, results in `bench/RESULTS.md`) |
+| `evals/` | AI-writes-Sentinel eval: can a model write correct Sentinel from the docs alone? ([evals/README.md](evals/README.md)) |
 
 ## Not built yet
 

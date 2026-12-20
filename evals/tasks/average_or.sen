@@ -1,0 +1,18 @@
+# prompt: `average` gives the integer average of a list (sum divided by count, rounded toward zero) as a
+# prompt: Result, using `div` so that an empty list gives an err instead of stopping the program.
+# prompt: `average_or` gives the average, or `fallback` when there is none.
+# signature: fn average(xs: List(Int)) -> Result(Int)
+# signature: fn average_or(xs: List(Int), fallback: Int) -> Int
+# expect: average_or([2, 4, 9], 0) = 5
+# expect: average_or([0 - 3, 0 - 4], 0) = -3
+# expect: average_or([], 0 - 1) = -1
+
+fn average(xs: List(Int)) -> Result(Int):
+    return div(sum(xs), len(xs))
+
+fn average_or(xs: List(Int), fallback: Int) -> Int:
+    match average(xs):
+        ok(v):
+            return v
+        err(e):
+            return fallback

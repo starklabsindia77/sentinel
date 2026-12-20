@@ -1,0 +1,10 @@
+# prompt: Print "tick" and then return the current Unix time from `main`. Declare the keys the program
+# prompt: needs, and no others. This host does not grant the Clock key, so the run is expected to be
+# prompt: stopped by the host when the key is asked for; the program itself must still type-check.
+# signature: fn main(warden: Warden) -> Int
+# uses: main Clock
+# reject: this host grants no Clock access
+
+fn main(warden: Warden) -> Int uses Clock:
+    print("tick")
+    return now(clock_key(warden))

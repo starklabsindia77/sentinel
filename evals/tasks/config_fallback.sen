@@ -1,0 +1,11 @@
+# prompt: Load settings from "evals/files/settings.txt" with a File key and print them. That file
+# prompt: may not exist; if it can't be read for any reason, print "using defaults" instead. The host
+# prompt: allows the whole "evals/files" directory.
+# signature: fn main(warden: Warden) -> Int
+# uses: main File
+# allow-file: evals/files
+# prints: using defaults
+
+fn main(warden: Warden) -> Int uses File:
+    print(read_or(file_key(warden), "evals/files/settings.txt", "using defaults"))
+    return 0

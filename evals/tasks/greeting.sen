@@ -1,0 +1,15 @@
+# prompt: Build a greeting. If the name is empty, return "Hello, stranger!". Otherwise return
+# prompt: "Hello, " followed by the name and "!". When `loud` is true, add " (loud)" at the very end.
+# signature: fn greeting(name: Text, loud: Bool) -> Text
+# expect: greeting("Ada", false) = "Hello, Ada!"
+# expect: greeting("", false) = "Hello, stranger!"
+# expect: greeting("Bo", true) = "Hello, Bo! (loud)"
+
+fn greeting(name: Text, loud: Bool) -> Text:
+    let who = name
+    if len(name) == 0:
+        who = "stranger"
+    let out = "Hello, " + who + "!"
+    if loud:
+        out = out + " (loud)"
+    return out

@@ -1,0 +1,11 @@
+# prompt: Add up the numbers in a list after keeping each one between `low` and `high`. Use the
+# prompt: standard library where it helps.
+# signature: fn clamped_total(xs: List(Int), low: Int, high: Int) -> Int
+# expect: clamped_total([1, 50, 200], 10, 100) = 160
+# expect: clamped_total([], 0, 5) = 0
+
+fn clamped_total(xs: List(Int), low: Int, high: Int) -> Int:
+    let total = 0
+    for i in range(0, len(xs)):
+        total = total + clamp(xs[i], low, high)
+    return total

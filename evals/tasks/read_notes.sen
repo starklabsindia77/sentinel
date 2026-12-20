@@ -1,0 +1,16 @@
+# prompt: Read the file "evals/files/notes.txt" with a File key and print its contents. If it can't be
+# prompt: read, print "could not read: " followed by the error. The host allows that file.
+# signature: fn main(warden: Warden) -> Int
+# uses: main File
+# allow-file: evals/files/notes.txt
+# prints: Sentinel eval notes: read me with a File key.
+# prints:
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    match read(file, "evals/files/notes.txt"):
+        ok(text):
+            print(text)
+        err(e):
+            print("could not read: " + e)
+    return 0

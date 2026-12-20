@@ -1,0 +1,21 @@
+# prompt: Declare a record `Item` with fields `name: Text`, `price: Int` and `qty: Int`, in that order.
+# prompt: `stock_value` gives price times qty. `stock_label` gives "out of stock: " followed by the name
+# prompt: when qty is 0, and the name alone otherwise.
+# signature: fn stock_value(item: Item) -> Int
+# signature: fn stock_label(item: Item) -> Text
+# expect: stock_value(Item("pen", 3, 4)) = 12
+# expect: stock_label(Item("pen", 3, 0)) = "out of stock: pen"
+# expect: stock_label(Item("ink", 9, 2)) = "ink"
+
+record Item:
+    name: Text
+    price: Int
+    qty: Int
+
+fn stock_value(item: Item) -> Int:
+    return item.price * item.qty
+
+fn stock_label(item: Item) -> Text:
+    if item.qty == 0:
+        return "out of stock: " + item.name
+    return item.name

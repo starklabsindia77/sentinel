@@ -1,0 +1,15 @@
+# prompt: Return the smallest number that is at least `start` and divisible by `k`. `start` is 0 or more
+# prompt: and `k` is between 1 and 1000. Search upward with a loop and stop as soon as you find it.
+# signature: fn first_multiple(start: Int, k: Int) -> Int
+# expect: first_multiple(10, 7) = 14
+# expect: first_multiple(14, 7) = 14
+# expect: first_multiple(0, 5) = 0
+# expect: first_multiple(1001, 1000) = 2000
+
+fn first_multiple(start: Int, k: Int) -> Int:
+    let found = start
+    for n in range(start, start + k):
+        if n / k * k == n:
+            found = n
+            break
+    return found

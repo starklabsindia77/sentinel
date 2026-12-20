@@ -86,7 +86,7 @@ print(result.value, result.output)</code></pre>
     <div class="card"><b>No other files</b><span>Paths are checked against what you allowed. <code>..</code> and symlink tricks don't escape.</span></div>
     <div class="card"><b>No runaway loops</b><span>A step budget stops code that never ends, at the same point every time.</span></div>
     <div class="card"><b>No memory or output floods</b><span>Memory and printed output are capped for each call.</span></div>
-    <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox., so nothing carries over to the next one.</span></div>
+    <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox, so nothing carries over to the next one.</span></div>
     <div class="card"><b>No forged keys</b><span>Access comes only from your app. Code can't invent it, and your Python never holds it.</span></div>
   </div>
   <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first one runs; the other four are refused or stopped. The Python package builds from the repo today and will be on PyPI soon.</p>

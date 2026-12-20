@@ -351,6 +351,10 @@ struct Facts {
     lens: HashMap<String, i128>,
     /// Every name given a fact so far.
     seen: HashSet<String>,
+    /// Names whose value can never change once set: Int parameters, `let`s and loop counters that
+    /// are never assigned and are declared once. A test on one of these holds for as long as the
+    /// code it guards runs, so `narrowings` may use it.
+    fixed: HashSet<String>,
 }
 
 const FULL: (i128, i128) = (i64::MIN as i128, i64::MAX as i128);
@@ -400,6 +404,11 @@ fn facts(function: &Function) -> Facts {
     // would have two values, so it is taken to be unknown from then on.
     fn know(facts: &mut Facts, name: &str, range: (i128, i128), len: Option<i128>) {
         let again = !facts.seen.insert(name.to_string());
+        if again {
+            facts.fixed.remove(name);
+        } else {
+            facts.fixed.insert(name.to_string());
+        }
         facts.ranges.insert(name.to_string(), if again { FULL } else { range });
         match len {
             Some(len) if !again => facts.lens.insert(name.to_string(), len),
@@ -409,6 +418,9 @@ fn facts(function: &Function) -> Facts {
     let mut changed = HashSet::new();
     assigned(&function.body, &mut changed);
     let mut facts = Facts::default();
+    for param in function.params.iter().filter(|p| p.ty == "Int" && !changed.contains(p.name.as_str())) {
+        know(&mut facts, &param.name, FULL, None);
+    }
     walk(&function.body, &changed, &mut facts);
     facts
 }
@@ -450,6 +462,72 @@ fn exact_range(expr: &Expr, facts: &Facts) -> (i128, i128) {
         }
         _ => FULL,
     }
+}
+
+/// What `cond` being true (`holds`) or false tells about the ranges of the names it compares: for
+/// `x < e`, x lies below e's highest value, and so on. Only for `Facts::fixed` names, whose value
+/// the test saw is the value they keep; anything else gets nothing, and the checks stay.
+fn narrowings(cond: &Expr, holds: bool, facts: &Facts) -> Vec<(String, (i128, i128))> {
+    let Expr::Compare { op, left, right } = cond else { return Vec::new() };
+    let flip = |op: &str| match op {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        "==" => "==",
+        _ => "!=",
+    };
+    let negate = |op: &str| match op {
+        "<" => ">=",
+        "<=" => ">",
+        ">" => "<=",
+        ">=" => "<",
+        "==" => "!=",
+        _ => "==",
+    };
+    let mut found = Vec::new();
+    for (name, other, op) in [(left, right, op.as_str()), (right, left, flip(op))] {
+        let Expr::Var(name) = &**name else { continue };
+        let Some(&(lo, hi)) = facts.ranges.get(name).filter(|_| facts.fixed.contains(name)) else { continue };
+        let (elo, ehi) = range(other, facts);
+        let (lo, hi) = match if holds { op } else { negate(op) } {
+            "<" => (lo, hi.min(ehi - 1)),
+            "<=" => (lo, hi.min(ehi)),
+            ">" => (lo.max(elo + 1), hi),
+            ">=" => (lo.max(elo), hi),
+            "==" => (lo.max(elo), hi.min(ehi)),
+            _ => continue,
+        };
+        // an empty range means the code is never reached; any range is then right, so keep the old
+        if lo <= hi {
+            found.push((name.clone(), (lo, hi)));
+        }
+    }
+    found
+}
+
+/// Narrows ranges for the code emitted next, remembering the old ones in `undo`.
+fn narrow(cx: &mut Cx, found: Vec<(String, (i128, i128))>, undo: &mut Vec<(String, (i128, i128))>) {
+    for (name, range) in found {
+        undo.push((name.clone(), cx.facts.ranges[&name]));
+        cx.facts.ranges.insert(name, range);
+    }
+}
+
+fn restore(cx: &mut Cx, undo: Vec<(String, (i128, i128))>) {
+    for (name, range) in undo.into_iter().rev() {
+        cx.facts.ranges.insert(name, range);
+    }
+}
+
+/// Whether running `stmts` always ends in a `return`, so code after them in the same block runs
+/// only when they are skipped.
+fn always_returns(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Return(_) => true,
+        StmtKind::If { then_body: a, else_body: b, .. } | StmtKind::Match { ok_body: a, err_body: b, .. } => always_returns(a) && always_returns(b),
+        _ => false,
+    })
 }
 
 /// `a - a / m * m` (the remainder, as Sentinel has no `%`) for one name `a` and a constant
@@ -632,6 +710,8 @@ const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
 fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String) -> Result<(), String> {
+    // ranges narrowed by an `if` that returns hold until this block ends
+    let mut undo = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Let { name, value, .. } => {
@@ -661,12 +741,24 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 out.push_str("return\n    ");
             }
             StmtKind::If { cond, then_body, else_body } => {
+                let (yes, no) = (narrowings(cond, true, &cx.facts), narrowings(cond, false, &cx.facts));
                 emit_expr(cond, cx, out)?;
                 out.push_str("if\n    ");
+                let mut inner = Vec::new();
+                narrow(cx, yes.clone(), &mut inner);
                 emit_block(then_body, cx, locals, out)?;
+                restore(cx, std::mem::take(&mut inner));
                 out.push_str("else\n    ");
+                narrow(cx, no.clone(), &mut inner);
                 emit_block(else_body, cx, locals, out)?;
+                restore(cx, inner);
                 out.push_str("end\n    ");
+                // The rest of this block runs only if the branch that returns was not taken.
+                match (always_returns(then_body), always_returns(else_body)) {
+                    (true, false) => narrow(cx, no, &mut undo),
+                    (false, true) => narrow(cx, yes, &mut undo),
+                    _ => {}
+                }
             }
             StmtKind::Match { value, ok_name, ok_body, err_name, err_body } => {
                 // `.` can't appear in a Sentinel name, so the cell's local never clashes.
@@ -743,6 +835,7 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
             }
         }
     }
+    restore(cx, undo);
     Ok(())
 }
 

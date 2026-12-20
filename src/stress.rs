@@ -415,7 +415,8 @@ fn file_key_paths_cannot_escape() {
 /// Random programs built to trick the analysis that drops overflow and bounds checks (see `Facts`
 /// in codegen): counters near the edges of i64, loop bounds and lists reassigned inside the loop,
 /// remainders, and indexes just past the end. Each one must behave exactly the same, value or
-/// error, whether the checks the analysis proved safe are dropped or all kept.
+/// error, whether the checks the analysis proved safe are dropped or all kept. The programs test
+/// names in `if`s that return, so checks dropped on what a guard proves are compared too.
 #[test]
 fn dropped_checks_never_change_behaviour() {
     const LITERALS: &[&str] = &["0", "1", "2", "7", "4294967296", "2147483648", "3037000499", "3037000500", "9223372036854775807", "0 - 9223372036854775807 - 1", "0 - 1", "0 - 3037000500"];
@@ -453,12 +454,25 @@ fn dropped_checks_never_change_behaviour() {
         fn body(&mut self, indent: usize, depth: usize, out: &mut String) {
             let pad = " ".repeat(indent);
             for _ in 0..1 + self.rng.below(4) {
-                match self.rng.below(9) {
+                match self.rng.below(12) {
                     0 | 1 => { let e = self.expr(2); out.push_str(&format!("{pad}t = t + {e}\n")); }
                     2 => { let e = self.expr(2); let v = format!("v{}", self.next); self.next += 1; out.push_str(&format!("{pad}let {v} = {e}\n")); self.names.push(v); }
                     3 => { let e = self.expr(1); out.push_str(&format!("{pad}n = {e}\n")); }
                     4 => out.push_str(&format!("{pad}{}\n", self.pick(&["xs = ys", "ys = xs", "xs = [8, 6, 7]", "ys = [5]"]))),
                     5 => { let (l, r) = (self.expr(1), self.expr(1)); out.push_str(&format!("{pad}if {l} > {r}:\n{pad}    break\n")); }
+                    // guards: a return in the then- or else-branch narrows the name tested
+                    9 | 10 => {
+                        let x = self.names[self.rng.below(self.names.len())].clone();
+                        let (cmp, e) = (self.pick(&["<", "<=", ">", ">=", "==", "!="]), self.expr(1));
+                        let other = self.expr(2);
+                        if self.rng.below(2) == 0 {
+                            out.push_str(&format!("{pad}if {x} {cmp} {e}:\n{pad}    return t\n"));
+                        } else {
+                            out.push_str(&format!("{pad}if {x} {cmp} {e}:\n{pad}    t = t + {other}\n{pad}else:\n{pad}    return t\n"));
+                        }
+                        let e = self.expr(2);
+                        out.push_str(&format!("{pad}t = {x} - 1 + {e}\n"));
+                    }
                     6 if depth > 0 => {
                         let (lo, hi) = BOUNDS[self.rng.below(BOUNDS.len())];
                         let j = format!("j{}", self.next); self.next += 1;
@@ -516,4 +530,90 @@ fn dropped_checks_never_change_behaviour() {
     }
     // The generator must reach the analysis often enough for this test to mean something.
     assert!(programs > 100 && differed > 60 && compared > 250 && trapped > 50 && compared - trapped > 50, "{programs} programs compiled, {differed} dropped a check, {compared} runs compared, {trapped} trapped");
+
+    // Guards, aimed at the i64 edges: a few `if`s that return (from the then- or the else-branch,
+    // or not at all), then arithmetic on the names they tested, run with every pair of edge values.
+    const EDGES: &[&str] = &["0", "1", "2", "3037000499", "9223372036854775806", "9223372036854775807", "0 - 1", "0 - 9223372036854775807", "0 - 9223372036854775807 - 1"];
+    let values = [i64::MIN, i64::MIN + 1, -3037000500, -1, 0, 1, 2, 3037000499, i64::MAX - 1, i64::MAX];
+    let (mut programs, mut differed, mut trapped, mut fine) = (0, 0, 0, 0);
+    for case in 0..80 {
+        let mut src = String::from("fn f(a: Int, b: Int) -> Int:\n    let c = a\n");
+        let pick = |rng: &mut Rng, items: &[&'static str]| items[rng.below(items.len())];
+        for z in 0..1 + rng.below(3) {
+            let x = pick(&mut rng, &["a", "b", "c"]);
+            let cmp = pick(&mut rng, &["<", "<=", ">", ">=", "==", "!="]);
+            let e = if rng.below(4) == 0 { pick(&mut rng, &["a", "b", "c"]) } else { pick(&mut rng, EDGES) };
+            let inner = (pick(&mut rng, &["<", "<=", ">", ">="]), pick(&mut rng, EDGES));
+            src.push_str(&match rng.below(5) {
+                // a guard nested in a branch narrows only to the end of that branch
+                4 => format!("    if b {} {}:\n        if {x} {cmp} {e}:\n            return 7\n        let z{z} = {x} + 1\n", inner.0, inner.1),
+                0 => format!("    if {x} {cmp} {e}:\n        return 7\n    else:\n        let z{z} = {x} + 1\n"),
+                1 => format!("    if {x} {cmp} {e}:\n        let z{z} = {x} - 1\n    else:\n        return 7\n"),
+                2 => format!("    if {x} {cmp} {e}:\n        let z{z} = {x} * 2\n"),
+                _ => format!("    if {x} {cmp} {e}:\n        return {x} - 1\n"),
+            });
+            // right after the guard, where its narrowing applies
+            let (op, k) = (pick(&mut rng, &["+", "-", "*"]), pick(&mut rng, &["1", "2", "3037000499"]));
+            src.push_str(&format!("    let w{z} = {x} {op} {k}\n"));
+        }
+        let x = pick(&mut rng, &["a", "b", "c"]);
+        let (op, k) = (pick(&mut rng, &["+", "-", "*"]), pick(&mut rng, &["1", "2", "3037000499"]));
+        src.push_str(&format!("    return {x} {op} {k}\n"));
+        let build = |keep: bool| {
+            crate::codegen::KEEP_CHECKS.with(|k| k.set(keep));
+            let wat = compile(&src, "f");
+            crate::codegen::KEEP_CHECKS.with(|k| k.set(false));
+            wat
+        };
+        let (Ok(fast), Ok(kept)) = (build(false), build(true)) else { panic!("case {case} does not compile:\n{src}") };
+        programs += 1;
+        differed += (fast != kept) as usize;
+        let ((e1, fast), (e2, kept)) = (crate::load(&fast).unwrap(), crate::load(&kept).unwrap());
+        let go = |e: &_, m: &_, a, b| crate::call(e, m, "f", &[a, b], Host::default(), std::time::Instant::now()).map(|(r, _)| r);
+        for a in values {
+            for b in values {
+                let (x, y) = (go(&e1, &fast, a, b), go(&e2, &kept, a, b));
+                assert_eq!(x, y, "case {case}, f({a}, {b}) differs once checks are dropped:\n{src}");
+                if x.is_err() { trapped += 1 } else { fine += 1 }
+            }
+        }
+    }
+    assert!(differed > 30 && trapped > 500 && fine > 1000, "{programs} guard programs, {differed} dropped a check, {trapped} runs trapped, {fine} did not");
+
+    // Every single guard at the edges, one function each: off-by-one narrowing shows up here.
+    let shapes = ["if a {c} {e}:\n        return 7\n    return a {o} {k}", "if a {c} {e}:\n        return a {o} {k}\n    return 7",
+        "if a {c} {e}:\n        return 7\n    else:\n        return a {o} {k}", "if {e} {c} a:\n        return 7\n    return a {o} {k}"];
+    let edges = ["0", "1", "9223372036854775806", "9223372036854775807", "0 - 9223372036854775807", "0 - 9223372036854775807 - 1"];
+    let mut grid = String::from("fn f(which: Int, a: Int) -> Int:\n");
+    let mut count = 0;
+    for shape in shapes {
+        for c in ["<", "<=", ">", ">=", "==", "!="] {
+            for e in edges {
+                for (o, k) in [("+", "1"), ("+", "2"), ("-", "1"), ("-", "2")] {
+                    grid.push_str(&format!("    if which == {count}:\n        return g{count}(a)\n"));
+                    let body = shape.replace("{c}", c).replace("{e}", e).replace("{o}", o).replace("{k}", k);
+                    grid = format!("fn g{count}(a: Int) -> Int:\n    {body}\n\n{grid}");
+                    count += 1;
+                }
+            }
+        }
+    }
+    grid.push_str("    return 0\n");
+    let build = |keep: bool| {
+        crate::codegen::KEEP_CHECKS.with(|k| k.set(keep));
+        let wat = compile(&grid, "f").unwrap();
+        crate::codegen::KEEP_CHECKS.with(|k| k.set(false));
+        crate::load(&wat).unwrap()
+    };
+    let ((e1, fast), (e2, kept)) = (build(false), build(true));
+    let go = |e: &_, m: &_, w, a| crate::call(e, m, "f", &[w, a], Host::default(), std::time::Instant::now()).map(|(r, _)| r);
+    let mut traps = 0;
+    for which in 0..count {
+        for a in [i64::MIN, i64::MIN + 1, i64::MIN + 2, -1, 0, 1, 2, i64::MAX - 2, i64::MAX - 1, i64::MAX] {
+            let (x, y) = (go(&e1, &fast, which, a), go(&e2, &kept, which, a));
+            assert_eq!(x, y, "g{which}({a}) differs once checks are dropped:\n{grid}");
+            traps += x.is_err() as usize;
+        }
+    }
+    assert!(traps > 100, "{traps} of the edge-guard runs trapped");
 }

@@ -14,7 +14,7 @@ import os, shutil, statistics, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "..")
 BENCHMARKS = ["fib", "loop", "primes", "text", "list"]
-# The default step budget (4e9) is about 0.2 s of a tight loop; a bigger budget costs nothing extra.
+# The default step budget (4e9) is 0.1–0.4 s of these programs; a bigger budget costs nothing extra.
 FUEL = ["--max-fuel", "1000000000000"]
 
 args = sys.argv[1:]

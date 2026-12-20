@@ -1,6 +1,6 @@
 # Where Sentinel's time goes, compared with C
 
-Phase 1 of the speed work. This file measures and explains the gap. Nothing here is an optimization yet.
+Phase 1 of the speed work measured and explained the gap; the sections up to "Phase 2 recommendations" are that baseline, as measured then. Phase 2 made the changes: see [Phase 2: what changed](#phase-2-what-changed) at the end.
 
 **Machine:** Apple silicon (arm64), macOS 26 (Darwin 25.6). C uses Apple clang 21 with `cc -O2`. JavaScript is Node 25.5 and Python is 3.9. Sentinel runs on Wasmtime 51 with Cranelift. Binaryen `wasm-opt` is version 134.
 
@@ -144,7 +144,7 @@ The rest is the process itself. A precompiled `.cwasm` cuts Wasmtime's 1.8 ms to
 
 ### Note on the fuel budget
 
-At the default 4e9 budget, the 100-million-pass `loop` runs out of fuel: each pass costs about 80 units, mostly the overflow-check code. So the default budget covers only about 0.2 s of tight checked arithmetic. That is a usability point for Phase 2: cheaper checks also stretch the same budget further.
+(Phase 1. For Phase 2, see [Fuel](#fuel).) At the default 4e9 budget, the 100-million-pass `loop` runs out of fuel: each pass costs about 80 units, mostly the overflow-check code. So the default budget covers only about 0.2 s of tight checked arithmetic. That is a usability point for Phase 2: cheaper checks also stretch the same budget further.
 
 ## What the compiler emits (src/codegen.rs)
 
@@ -188,3 +188,68 @@ In order of expected gain for the effort:
 **Expected result after Phase 2:** about 1.0–1.3× C on the loop-heavy programs (`loop`, `primes`, `list`) and 1.3–1.5× on `text`, with overflow checks and fuel still on. Fuel's cost will fall as the checks stop adding basic blocks. `fib` is the exception: it is bound by call overhead and will stay around 2.5–3× C, much as Node does.
 
 **Is a native backend (Phase 3) needed?** Not for loop-heavy code. Measured with checks and fuel off, Wasm on Cranelift already reaches **0.8–1.1× C on `primes` and `list`** and 1.85× on `loop`. The gap comes from what Sentinel emits, not from Wasm. To get call-heavy code like `fib` to about 1.1–1.3× C, Sentinel would need its own inlining of small or recursive functions, or a backend with a cheaper calling convention. Decide that after Phase 2, by measuring `fib` again.
+
+## Phase 2: what changed
+
+Each step is its own commit, and each was measured with `python3 bench/run.py` right after it, on the same machine and with the same noise as above (±10%). Every overflow, division and bounds check that can fail still traps with the same error, and fuel and the memory caps are unchanged. `docs/SECURITY_MODEL.md` lists the rules for dropping a check.
+
+### Sentinel (shipped), work time as a ratio to C, after each step
+
+| Step | fib | loop | primes | text | list |
+|---|---|---|---|---|---|
+| Phase 1 baseline | 4.73× | 17.46× | 6.94× | 1.92× | 2.71× |
+| 1. Cranelift inlining on | 4.50× | 7.76× | 3.84× | 1.59× | 1.52× |
+| 2. `*` checked inline with `i64.mul_wide_s`; `+ -` one test each | 4.05× | 4.44× | 2.31× | 1.50× | 1.58× |
+| 3. Drop checks the compiler proves can't fail | 4.54× | 2.48× | 1.13× | 1.47× | 1.43× |
+| 4. List reads inline (bounds check and load) | 4.28× | 2.49× | 1.14× | 1.45× | 1.42× |
+| 5. No heap mark where nothing allocates | 4.67× | 2.49× | 1.15× | 1.41× | 1.42× |
+| 6. Cranelift inlining back off (final) | **4.67×** | **2.52×** | **1.13×** | **1.70×** | **1.40×** |
+
+Final work times: fib 0.072 s, loop 0.137 s, primes 0.148 s, text 0.189 s, list 0.157 s (C: 0.015, 0.054, 0.131, 0.111, 0.112 s). JavaScript and Python are as in Phase 1.
+
+Final variants, as a ratio to C:
+
+| | fib | loop | primes | text | list |
+|---|---|---|---|---|---|
+| shipped | 4.67× | 2.52× | 1.13× | 1.70× | 1.40× |
+| (b) no overflow checks | 4.33× | 1.94× | 1.14× | 1.70× | 1.00× |
+| (c) no fuel | 3.96× | 2.33× | 1.09× | 1.47× | 1.07× |
+| (g) no checks, no fuel | 2.04× | 1.85× | 1.08× | 1.46× | 0.77× |
+| (e) Cranelift inlining on | 4.74× | 2.51× | 1.14× | 1.45× | 1.42× |
+
+Checks now cost little: turning them all off gains 7% on fib, 23% on loop, nothing on primes or text, and 29% on list (the checked `+` in its loop body). Fuel is now the bigger cost on fib, text and list.
+
+### The steps
+
+1. **Inlining.** `Config::compiler_inlining(Inlining::Yes)`. It inlines whole functions, so a trap in an inlined callee lost its frame and the error named the caller. To fix that, the module now records which function trapped: before calling `$rt.overflow`, or before `$rt.quot` traps, it puts a pointer to that function's name into the exported global `rt.where`, and the runner reads it. The names are a Text in the module's data. `rt.where` stays in the final code, so arithmetic errors name the right function either way.
+2. **Multiply.** `$rt.mul` (a call, a test for `MIN * -1`, a multiply and a divide) is gone. `*` is now `i64.mul_wide_s`, then a test that the high word equals the sign of the low word (`smulh` plus a compare on arm64), with no call on the fast path. `+` and `-` were already inline; each is now one sign test. `/` is a call to `$rt.quot`, which tests for 0 and `MIN / -1`. Edge cases (MIN, MAX, -1, 0, 2^31, 2^32, ±3037000499) are tested.
+3. **Proven-safe checks.** A small interval analysis in codegen (`Facts`) tracks ranges for `let` names that are never assigned and for loop counters (which can't be assigned). It drops a `+ - *` check when the interval of the result fits in an `i64`, uses bare `i64.div_s` when the divisor's range excludes 0 and -1, and knows that `a - a / m * m` lies in `(-|m|, |m|)`. `xs[i]` loses its bounds check when `i` counts `range(start, len(xs))` with `start >= 0` and `xs` is not assigned in the loop, or when `i` is in range for a list literal whose name is never assigned. A test-only switch compiles the same program with every check kept, and `dropped_checks_never_change_behaviour` in `src/stress.rs` compares 120 random programs both ways (assigning to the list in the loop, bounds near the `i64` edges, remainders that almost match the pattern). In the benchmarks, the hot loops of loop, primes and list keep one overflow check each (the accumulating `+`), and fib keeps all three.
+4. **List reads inline.** `$rt.list_at` is gone; a read that keeps its check emits the bounds check and the load in place. This step matters for checked reads, not the benchmark: `list` already lost its check in step 3. A version of `list` over `range(0, 100)`, which keeps the check, went from 0.31 s to 0.20 s with Wasmtime inlining off.
+5. **Heap mark.** Functions and loops that can't allocate (no Text `+`, list, record, `ok`/`err`/`div`, `read`, or call to a function that keeps what it returns) no longer save and restore `$rt.heap`. Results were mixed although work was only removed: with fuel on, fib got about 12% slower (0.068 → 0.077 s, reproducible; the Cranelift IR differs only by the missing load and stores), while `tak` got 19% faster and a 50-million-call loop 14% faster with inlining off. Without fuel, fib got 18% faster. This looks like code layout around the fuel counter, so the step was kept.
+6. **Inlining off again.** After steps 2–4 the checks no longer call anything, so Wasmtime's inliner stopped helping fib, loop, primes and list, and it helped only text (1.70× → 1.45×, by inlining the Text helpers). It also cost compile time, about a third of the stack depth a recursive program can reach (the memory test's `walk(8000)` overflowed the stack), and the function a fuel error names when the running callee was inlined. It is back behind the bench-only `SENTINEL_BENCH_INLINE` switch. The way to get text's gain back without those costs is to inline the Text helpers in codegen, as step 4 did for list reads.
+
+### Fuel
+
+Wasmtime charges fuel per Wasm operator, so removing checks also stretches the budget. Fuel each benchmark needs (Phase 1 found by bisecting `--max-fuel`, Phase 2 from `SENTINEL_BENCH_TIMES`, which now prints it):
+
+| | Phase 1 | Phase 2 | fuel per second of work | 4e9 lasts |
+|---|---|---|---|---|
+| fib | 1.05e9 | 0.93e9 (−11%) | 13e9 | 0.31 s |
+| loop | 14.9e9 | 4.70e9 (−68%) | 34e9 | 0.12 s |
+| primes | 13.5e9 | 4.52e9 (−67%) | 31e9 | 0.13 s |
+| text | 2.35e9 | 1.85e9 (−21%) | 10e9 | 0.41 s |
+| list | 7.40e9 | 5.58e9 (−25%) | 36e9 | 0.11 s |
+
+So the default 4e9 now allows 0.1–0.4 s of work, or 85 million passes of `loop` (Phase 1: 27 million). Three of the five benchmarks still need a bigger budget. The default is unchanged. A default of 2e10 would allow 0.5–2 s, which matches the comment in `examples/reject_runaway_fib.sen` that the default stops a runaway program "within a second or two" and would let every benchmark here run without `--max-fuel`. That is a policy choice, for the PR to propose, not one this measurement settles.
+
+Wasmtime also charges a fixed 16385 fuel to copy a module's data in when it is instantiated, before `main` runs. Phase 1 paid it only for programs with Text literals. Now every program with a check has data (the function names for `rt.where`), so with a limit under about 20000 the program runs out before `main` and the error can't name a function. The cost is 0.0004% of the default.
+
+### What remains, and Phase 3
+
+- **fib (4.7× C)** is call overhead: Wasmtime's calling convention, the stack-limit check, and fuel at every entry. With checks and fuel off it is 2.0× C; JavaScript runs it at 3.8×. Getting it near C needs Sentinel to inline small or recursive functions itself, or a backend with a cheaper call.
+- **loop (2.5× C)** keeps one checked `+` and fuel per pass, and its body has two divisions that C turns into multiplies; with checks and fuel off it is still 1.85×.
+- **text (1.7× C)** is the Text runtime: allocator calls, byte-by-byte `text_eq`, and copy-on-append. Inlining the helpers in codegen (worth about 15%) and comparing 8 bytes at a time are the next steps.
+- **primes (1.1×) and list (1.4×)** are near C; list's remaining gap is fuel (1.07× without it).
+
+**Phase 3 (a native backend) does not look necessary.** Loop-heavy code is at 1.1–2.5× C with every safety check and fuel on, and the remaining costs are fuel and Sentinel's own runtime, which a native backend would have to keep as well. Only call-heavy code like fib would gain much, and Sentinel-level inlining is the cheaper way to get it.
+

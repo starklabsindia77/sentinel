@@ -194,15 +194,17 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 
 ## Speed
 
-`bench/` holds one recursive Fibonacci, `fib(35)` (about 30 million calls), written in Sentinel, JavaScript and Python. Run `python3 bench/run.py` after `cargo build --release`. Median of 5 runs on an Apple-silicon Mac:
+`bench/` holds five programs, each written in Sentinel, C, JavaScript and Python: recursive `fib(35)`, a tight integer loop, primes by trial division, text building, and a list sum. Run `python3 bench/run.py`. Work time is the median of 5 runs minus start-up, on an Apple-silicon Mac:
 
-| Language | Total | Start-up | Work |
-|---|---|---|---|
-| Sentinel | 0.066 s | 0.004 s | 0.061 s |
-| JavaScript (Node 25) | 0.076 s | 0.019 s | 0.057 s |
-| Python 3.9 | 1.272 s | 0.011 s | 1.261 s |
+| Program | C (`cc -O2`) | Sentinel | JavaScript (Node 25) | Python 3.9 |
+|---|---|---|---|---|
+| fib(35) | 0.016 s | 0.063 s (4.0×) | 0.053 s (3.3×) | 1.28 s (81×) |
+| loop, 100M passes | 0.056 s | 0.972 s (17×) | 1.80 s (32×) | 10.5 s (187×) |
+| primes below 2M | 0.136 s | 0.859 s (6.3×) | 0.217 s (1.6×) | 11.7 s (86×) |
+| text building | 0.113 s | 0.218 s (1.9×) | 0.075 s (0.7×) | 0.94 s (8.3×) |
+| list sum | 0.113 s | 0.306 s (2.7×) | 0.070 s (0.6×) | 8.55 s (76×) |
 
-Sentinel's start-up includes compiling the program and its standard library; Wasmtime then runs it as native code. Its work time includes the step budget (fuel) and overflow checks. Fuel costs almost nothing: with no step limit at all, work time stays about 0.063 s. The overflow checks account for the gap to JavaScript: without both, Sentinel ran about 1.7× faster than JavaScript. This measures calls and integer arithmetic only, not text, lists or memory.
+Sentinel's start-up is about 4 ms; that includes compiling the program and its standard library. Its work time includes fuel and the overflow checks. Most of the gap comes from the overflow check on `*`, which is a call that also divides, and from runtime helpers that are not inlined. With checks and fuel off, the same Wasm runs `primes` and `list` at 0.8–1.1× C. [bench/RESULTS.md](bench/RESULTS.md) has every variant measured, what the compiler emits, and the planned fixes, none of which drops a check.
 
 ## Layout
 
@@ -214,7 +216,7 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
 | `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
 | `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
-| `bench/` | Speed comparison with JavaScript and Python (`python3 bench/run.py`) |
+| `bench/` | Speed comparison with C, JavaScript and Python (`python3 bench/run.py`, results in `bench/RESULTS.md`) |
 | `evals/` | AI-writes-Sentinel eval: can a model write correct Sentinel from the docs alone? ([evals/README.md](evals/README.md)) |
 
 ## Not built yet

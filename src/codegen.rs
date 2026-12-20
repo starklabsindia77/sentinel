@@ -664,6 +664,12 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             emit_expr(right, cx, out)?;
             let instr = match *op {
                 '+' if text => "call $rt.text_join",
+                // dev-only (bench builds): plain wrapping arithmetic, to measure what the checks cost
+                '+' | '-' | '*' if crate::bench("SENTINEL_BENCH_NO_OVERFLOW").is_some() => match *op {
+                    '+' => "i64.add",
+                    '-' => "i64.sub",
+                    _ => "i64.mul",
+                },
                 '+' => &format!("{CHECKED_ADD}{CHECKED_END}"),
                 '-' => &format!("{CHECKED_SUB}{CHECKED_END}"),
                 '*' => "call $rt.mul",

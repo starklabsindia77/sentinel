@@ -1,0 +1,12 @@
+# Sum of (i mod m)^2 mod m, m = 1000003, for i below 100 million: a tight integer loop
+# with two multiplies and two divisions per pass (Sentinel has no %, so a - a / m * m).
+fn main(warden: Warden) -> Int:
+    let total = 0
+    for i in range(0, 100000000):
+        let r = i - i / 1000003 * 1000003
+        let sq = r * r
+        let rest = sq - sq / 1000003 * 1000003
+        total = total + rest
+    if total == 49989740923750:
+        print("loop = 49989740923750")
+    return 0

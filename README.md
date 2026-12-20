@@ -168,6 +168,18 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 
 [editors/vscode](editors/vscode) is a minimal VS Code extension: syntax highlighting (key types stand out), `#` comments, brackets and indent after `:`. No language server yet. Its README says how to install it locally.
 
+## Speed
+
+`bench/` holds one recursive Fibonacci, `fib(35)` (about 30 million calls), written in Sentinel, JavaScript and Python. Run `python3 bench/run.py` after `cargo build --release`. Median of 5 runs on an Apple-silicon Mac:
+
+| Language | Total | Start-up | Work |
+|---|---|---|---|
+| Sentinel 0.1 | 0.070 s | 0.016 s | 0.054 s |
+| JavaScript (Node 25) | 0.144 s | 0.043 s | 0.101 s |
+| Python 3.9 | 2.516 s | 0.025 s | 2.491 s |
+
+Sentinel's start-up includes compiling the program and its standard library; Wasmtime then runs it as native code. This measures calls and integer arithmetic only, not text, lists or memory.
+
 ## Layout
 
 | File | Role |
@@ -177,7 +189,7 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
 | `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
-| `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
+| `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports | | `bench/` | Speed comparison with JavaScript and Python (`python3 bench/run.py`) |
 
 ## Not built yet
 

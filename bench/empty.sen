@@ -1,0 +1,2 @@
+fn main(warden: Warden) -> Int:
+    return 0

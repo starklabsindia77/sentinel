@@ -1,0 +1,5 @@
+# A key never leaves the program: an export returns plain values only.
+# reject: an export can return only Int, Bool, Text, a List or a record
+
+export fn leak(file: File) -> File uses File:
+    return file

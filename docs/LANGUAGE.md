@@ -35,6 +35,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `-> ReturnType` and `uses ...` are both optional.
 - If a function declares a return type, every path through it must `return`. An `if` with no `else` and nothing after it is rejected.
 - Functions can call each other, recursion included. Argument count and types are checked.
+- `export fn name(...)` marks a function a host app may call (see [Exports](#exports)). Without `export`, only the program itself can call a function, except `main`.
 
 ## Statements
 
@@ -282,6 +283,38 @@ Every run has limits, and passing one stops the program:
 | `--max-output KiB` | bytes printed, newlines included | 1024 | `program printed more than N KiB` |
 
 Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit.
+
+## Exports
+
+A host app (such as a Python app using the `sentinel-lang` package) can call `main` and each function marked `export`. It can call nothing else: not inner functions, not the standard library, not the runtime's helpers.
+
+```
+record Report:
+    path: Text
+    chars: Int
+
+fn count(text: Text) -> Int:
+    return len(text)
+
+export fn report(file: File, path: Text) -> Report uses File:
+    match read(file, path):
+        ok(text):
+            return Report(path, count(text))
+        err(e):
+            return Report(path, 0)
+```
+
+The rules for an exported function other than `main`:
+
+- Its parameters can be `Int`, `Bool`, `Text`, a `List`, a record, or a key (`File`, `Net`, `Clock`, `Random`). A `Result` parameter is a type error.
+- It may not take a `Warden`: only `main` gets one ("exported function 'f' may not receive a Warden: only main gets one"). Take the key you need instead, like `file: File`.
+- It returns `Int`, `Bool`, `Text`, a `List`, a record, or nothing. Returning a key or a `Result` is a type error ("an export can return only Int, Bool, Text, a List or a record"). Return the ok value, or Text saying what went wrong.
+- Key parameters are not arguments. The host issues each one itself for the call, covering what it allows, or refuses the call as `file_key` would ("this host grants no File access"; Net is always refused). A caller can never pass a key in, so it can never pass a forged one.
+- Every call runs in a fresh sandbox: keys, memory and output from one call are gone before the next.
+
+`main` keeps its rules: the host fills its `warden: Warden` and `args: List(Text)`, and `export fn main` means the same as `fn main`. Only `fn` can be exported (`export record` is an error). A program a host app compiles must have `main` or at least one export.
+
+From Python, `prog.call("report", host, "data/notes.txt")` passes only `path`; see [python/README.md](../python/README.md) for how values convert.
 
 ## Tooling
 

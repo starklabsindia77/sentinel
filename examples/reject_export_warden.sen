@@ -1,0 +1,5 @@
+# An exported function never gets the Warden: only main does. Take the key you need instead.
+# reject: only main gets one
+
+export fn setup(warden: Warden) -> Int uses File:
+    return 1

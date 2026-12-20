@@ -1,2 +1,6 @@
 /target
+/python/target
+/python/.venv
 __pycache__/
+.pytest_cache/
+/python/dist

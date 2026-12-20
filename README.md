@@ -110,7 +110,7 @@ fn main(warden: Warden) -> Int uses File:
     return ping(net_key(warden))
 ```
 
-The checker also rejects calls with the wrong number of arguments. Each case above is covered by a test in `src/main.rs`.
+The checker also rejects calls with the wrong number of arguments. Each case above is covered by a test in `src/lib.rs`.
 
 ## Running it
 
@@ -162,6 +162,21 @@ error: line 10: 'fetch' needs the Net key, which this function does not list in 
 
 [`examples/plugin_reads_its_file.sen`](examples/plugin_reads_its_file.sen) is the same plugin without the network call. It reads its one allowed file and works.
 
+### From Python: sandboxed plugins in your app
+
+Run AI-written or untrusted code inside a Python app with only the permissions you grant. The [`sentinel-lang`](python/README.md) package wraps the same compiler and host, so the key checks live in one place:
+
+```python
+from sentinel import Program, Host
+
+prog = Program.compile(plugin_source)                   # raises sentinel.CompileError
+host = Host(allow_files=["data/"], max_fuel=50_000_000)  # everything else is refused
+r = prog.call("report", host, "data/notes.txt")          # only main and `export fn`s are callable
+print(r.value, r.output)                                 # runtime errors raise sentinel.RuntimeError
+```
+
+A plugin marks what the app may call with `export fn`. Its key parameters are never Python values: the host issues them for each call, or refuses. [`python/examples/agent_plugin.py`](python/examples/agent_plugin.py) runs one plugin that works and refuses others that try the network, a file outside `data/`, or an endless loop. It isn't on PyPI yet: build it with `cd python && maturin develop`.
+
 ### Tests
 
 ```bash
@@ -210,7 +225,10 @@ Sentinel's start-up is about 4 ms; that includes compiling the program and its s
 
 | File | Role |
 |------|------|
-| `src/main.rs` | Lexer, `sentinel run` CLI, tests |
+| `src/lib.rs` | The library: lexer, compile and run, `sentinel run` CLI, tests |
+| `src/main.rs` | The `sentinel` binary, a thin wrapper over `sentinel::cli` |
+| `src/program.rs` | Embedding API: `Program::compile`, `call` an export with plain values, each call in a fresh store |
+| `python/` | The `sentinel-lang` Python package (PyO3 over the library) |
 | `src/parser.rs` | Builds functions: parameters, return types, `uses`, `return`, arithmetic, calls |
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |

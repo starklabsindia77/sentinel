@@ -8,7 +8,7 @@ Every claim below names the code or test that backs it. Tests run with `cargo te
 
 **Trusted:**
 
-- **The embedding app.** This is the Rust program that compiles Sentinel source, builds a `Host`, and runs the module in Wasmtime. Today that's `sentinel run` (`cli` in `src/main.rs`). It decides which function to call and with which arguments.
+- **The embedding app.** This is the program that compiles Sentinel source, builds a `Host`, and runs the module in Wasmtime: `sentinel run` (`cli` in `src/lib.rs`), or a Python app using the `sentinel-lang` package (`python/`), which wraps the same library (`Program` in `src/program.rs`). It decides which function to call, with which values, and which keys and limits each call gets.
 - **The host** (`src/host.rs`). It issues keys and does the actual file reads, clock reads and random rolls.
 - **The person granting flags.** Whoever runs `sentinel run app.sen` chooses, with `--allow-file path` (repeatable), `--allow-clock` and `--allow-random`, which files and directories the program may read and whether it may use the clock or randomness. Sentinel doesn't check whether those choices are wise.
 
@@ -24,7 +24,7 @@ These hold *only if* the compiler, the host and Wasmtime are correct (see sectio
 
 ### 2.1 Compile-time key rules (`src/typeck.rs`)
 
-Tests named below live in `src/main.rs` unless marked `stress`, which means the table in `key_bypass_attempts_are_rejected` in `src/stress.rs`.
+Tests named below live in `src/lib.rs` unless marked `stress`, which means the table in `key_bypass_attempts_are_rejected` in `src/stress.rs`.
 
 | Rule | Enforced in | Tests |
 |---|---|---|
@@ -37,6 +37,7 @@ Tests named below live in `src/main.rs` unless marked `stress`, which means the 
 | A `Result` can't hold a key or a Warden, so `ok(...)` and `match` can't smuggle one. | `Payload` (Int, Bool, Text only), `type_from_name`, `call_type` for `ok` | `result_type_rules`; stress "not 'File'", "not 'Warden'", "not Warden"; `examples/reject_key_in_result.sen` |
 | `let` and `if`/`match` branches don't loosen any of these rules. | `check_block` | `let_does_not_bypass_key_rules`, `key_rules_apply_inside_branches` |
 | Built-in names (`read`, `file_key`, `ok`, ...) can't be redefined, and no function can be defined twice. | `check_program` | stress "built-in name", "defined twice" |
+| An `export fn` other than `main` takes only `Int`, `Bool`, `Text`, a `List`, a record or a key, never a `Warden` or a `Result`, and returns only `Int`, `Bool`, `Text`, a `List`, a record or nothing, never a key. So nothing a host passes in is a key, and no key or Warden ever leaves the program. | `check_export` | stress `exports_reach_no_inner_function_and_smuggle_no_key`; `examples/reject_export_warden.sen`, `examples/reject_export_returns_key.sen` |
 
 A function *may* receive a key as a parameter, keep it in a `let`, pass it on, or return it. It can return any key except a Warden. This is how keys are "passed down" (`passing_a_held_key_is_allowed`, `let_can_hold_a_key_from_the_warden`). A function can never get a key that no caller handed it.
 
@@ -62,11 +63,23 @@ A function *may* receive a key as a parameter, keep it in a `let`, pass it on, o
 | The compiler drops an overflow, division or bounds check only when it proves the check can't fail, and only from facts the language makes fixed: a `let` name never assigned anywhere in its function, a loop counter (which can't be assigned), integer literals, and lists (which can't change). Everything else counts as any `Int`. A `+ - *` loses its check when the interval of its result fits in an `i64`; `/` skips its test when the divisor's interval excludes 0 and -1; `a - a / m * m` lies strictly between `-abs(m)` and `abs(m)`; `xs[i]` loses its check when `i` counts `range(start, len(xs))` with `start >= 0` and `xs` isn't assigned in the loop, or when `xs` is a never-assigned list literal and `i`'s interval is inside its length. Intervals are computed in `i128`, so the analysis itself can't overflow. An `if` comparing such a name (an `Int` parameter, which can never be assigned, counts too) with `<`, `<=`, `>`, `>=`, `==` or `!=` narrows its interval: inside the branch where the test holds, inside the `else`, and for the rest of the block after an `if` whose other branch always ends in `return`. The narrowing ends with the block it was made in. | `Facts`, `range`, `fits`, `remainder`, `safe_index`, `narrowings`, `always_returns`, and the `If` and `For` arms of `emit_block` (`src/codegen.rs`) | `checks_the_compiler_proves_safe_are_dropped_and_no_others` and `guards_narrow_names_that_never_change` (which checks are dropped and which kept, and that kept ones still trap: assigned names, the wrong branch, a branch that doesn't return, nested blocks, the `i64` edges); `dropped_checks_never_change_behaviour` in `src/stress.rs` (120 random programs, 80 more built around guards, and every single guard at the `i64` edges, each compiled with and without dropped checks, must give the same result or the same error) |
 | A fib-like function becomes one call and a loop only when that can't change its result or whether it traps. The function must have one `Int` parameter, return `Int`, use no keys and contain nothing but `if n < K: return base` (or `<=`) and `return f(n - a) + f(n - b)` with literals `a, b >= 1`, where `base` is `n` or a literal. The recursion must never reach a negative base: it recurses only for `n >= t` (`t` is `K`, or `K + 1` for `<=`), and `t >= a, b`. Then every value summed is at least 0, every partial sum in either order lies between 0 and the total, and both orders trap on overflow exactly when the total overflows. The loop makes fewer calls, so it uses less fuel and stack; fuel still bounds it, since every pass of the loop is charged. | `SelfSum`, `self_sum` and `emit_function` (`src/codegen.rs`) | `fib_like_recursion_becomes_a_loop_only_when_provably_the_same` (which functions qualify, results, overflow); `loops_from_recursion_never_change_behaviour` in `src/stress.rs` (240 fib-like functions and near misses, every result and trap compared with and without the loop) |
 | `roll` draws from the operating system's cryptographic RNG (the `getrandom` crate) and redraws biased bytes, so each face has probability exactly 1/6. | `die_roll` and the `roll` import (`src/host.rs`) | `die_rolls_are_fair_and_redraw_the_biased_bytes` |
-| A compiled module exports only its entry function (`main` for `sentinel run`), plus `rt.memory`, `rt.alloc` and `rt.where` (read-only use: which function trapped) for the host. An embedding app can't call an inner function and hand it raw handles its callers never had. | `module_to_wat` (`src/codegen.rs`) | `only_the_entry_function_is_exported` |
+| A compiled module exports only `main` and the functions marked `export fn` (plus, for tests, the entry `compile` is asked for), and `rt.memory`, `rt.alloc` and `rt.where` (read-only use: which function trapped) for the host. `Program::call` (and so the Python package) checks the name against the program's own list of `main` and `export fn`s, never against the module's exports, so `rt.alloc` or an inner function can't be called by name. | `module_to_wat` (`src/codegen.rs`), `Program::call` (`src/program.rs`) | stress `exports_reach_no_inner_function_and_smuggle_no_key` |
 
 **What the host does *not* check:** handles are sequential table indexes, and the host doesn't track which function holds which handle. The per-function `uses` rule exists only at compile time. At runtime, any code in the module that has a valid handle of the right kind can use it. That's fine for compiled Sentinel, because the type checker controls which functions ever see a handle, and since only the entry function is exported, code outside the module can't reach an inner one. It's also why the compiler is part of the trusted computing base.
 
 Handles stay sequential on purpose. Making them random wouldn't stop compiled code, which never forges a handle, and it wouldn't stop hand-written Wasm either, which can still mint any key from the Warden handle `0`. A per-call key mask in the host would need every call to carry its key set through the host; that isn't built.
+
+### 2.3 The embedding boundary (`src/program.rs`, `python/`)
+
+A host app calls a compiled `Program` by name with plain values. Everything below is in the Rust library, so the CLI, the Python package and any later host (Node, a browser) share one implementation.
+
+| Guarantee | Where | Tests |
+|---|---|---|
+| Only `main` and `export fn`s can be called. Any other name, including inner functions, standard library functions and `rt.*`, is refused before anything runs. | `Program::call` | stress `exports_reach_no_inner_function_and_smuggle_no_key`; pytest `test_non_exported_fn_is_refused` |
+| A key is never an argument. The host fills each key parameter with a handle it issues for that call through the same `Host::grant` that `file_key(warden)` uses, so a File key covers exactly the host's allowed paths and Net is always refused. A value given where a key would go is one argument too many. | `Program::call`, `Host::grant_for_export`, `Host::grant` | stress (same test); pytest `test_keys_are_never_python_values`, `test_missing_grants_stop_the_call`, `test_file_key_covers_only_allowed_paths` |
+| Values are checked against the parameter's type before the program runs: an `Int` must be an int (a Python `bool` is not), a record must have exactly its fields. Python ints outside 64 bits raise `OverflowError`; nesting deeper than a list or record of plain values (a self-containing list, say) is refused. | `Program::cell`, `to_value` (`python/src/lib.rs`) | `bad_values_are_refused_before_anything_runs`; pytest `test_wrong_types_are_refused`, `test_out_of_range_int_raises`, `test_self_containing_values_are_refused` |
+| Values are copied in with the module's own allocator, so a huge argument meets the memory limit, and results are read back with every access bounds-checked. | `put`, `Program::read` | `limits_hold_per_call`; pytest `test_memory_limit` |
+| Every call gets a fresh store and instance: a new key table, new memory, new output, and the call's own fuel, memory and output limits. Nothing one call made reaches the next. | `instantiate` (`src/lib.rs`) | `limits_hold_per_call`; pytest `test_each_call_is_fresh` |
 
 ## 3. What Sentinel does not guarantee
 
@@ -78,15 +91,19 @@ Handles stay sequential on purpose. Making them random wouldn't stop compiled co
 - **Anything about the allowed files' contents.** The host reads a covered file fresh on every `read`, so a program sees whatever is there at that moment. Choosing safe paths is up to whoever grants the flags: allowing a directory allows everything in it, including files linked into it with hard links.
 - **Protection from a process racing the host.** Between resolving a path and opening it, another process with write access to an allowed directory could swap a path component for a symlink. A Sentinel program can't write files, so only something outside it could do this. Opening each component without following links (`openat2` with `RESOLVE_BENEATH` on Linux) would close the gap.
 - **That a missing path deep in an allowed directory says "file not found".** A missing file whose directory exists says so; one in a missing subdirectory gets the `not covered` err.
-- **Safety for embedders that compile a different entry function.** `compile(source, name)` exports whichever function it's asked for. An embedding app that picks an entry other than `main` and passes it raw handles is trusted to pass the right ones.
+- **That the host app grants wisely.** `Host(allow_files=[...])` is the whole policy. Allowing a directory allows everything in it, and relative paths resolve against the app's working directory at each call. Sentinel can't tell a safe grant from a careless one.
+- **Limits on compiling.** Fuel, memory and output limits apply to running a program, not to compiling it. Compiling runs in the host process (the parser caps nesting at 200, but a very large program still costs the host CPU and memory). Compile untrusted source with the same care as any parser input, for example off the request thread.
+- **Isolation from the Python process.** The sandbox stops the Sentinel program, not the Python app around it. The app, its other libraries, and anything it does with a result are outside Sentinel's control. Calling back into Python is not possible today; if it comes, it will be a key of its own.
+- **Safety for embedders that call the crate's internals.** `Program` exports only `main` and `export fn`s. The internal `compile(source, name)` that tests use also exports whichever entry it is asked for; it is not public.
 - **Any outside review.** So far only the author and the automated tests have checked any of this.
 
 ## 4. Trusted computing base
 
 If any of these is wrong, the guarantees above may not hold:
 
-- **The Sentinel compiler:** the lexer (`src/main.rs`), the parser (`src/parser.rs`), the type checker (`src/typeck.rs`), and the code generator with its runtime helpers (`src/codegen.rs`). The key rules are only as good as the type checker, and the code generator has to emit code that does what the checked program says.
-- **The host:** `src/host.rs` and the runner in `src/main.rs` (`run_with_output`, `cli`).
+- **The Sentinel compiler:** the lexer (`src/lib.rs`), the parser (`src/parser.rs`), the type checker (`src/typeck.rs`), and the code generator with its runtime helpers (`src/codegen.rs`). The key rules are only as good as the type checker, and the code generator has to emit code that does what the checked program says.
+- **The host:** `src/host.rs`, the runner in `src/lib.rs` (`instantiate`, `invoke`, `cli`), and the embedding API in `src/program.rs` (argument checks, copying values in and out).
+- **For Python apps:** the bindings in `python/src/lib.rs` (they only convert values; every check is in the library), PyO3, and the CPython process itself.
 - **Wasmtime** (51.0.2, set in `Cargo.toml`), which validates and runs the module and keeps it inside its linear memory.
 - **The Rust toolchain**, along with the crates Sentinel depends on, including `getrandom` and the operating system's random number generator behind `roll`.
 
@@ -102,5 +119,5 @@ This section is a placeholder until a fuller policy exists.
 
 None of these is done yet:
 
-- **Coverage-guided fuzzing** with `cargo fuzz`. That first needs the compiler split out into a library crate. Today's stress tests (`src/stress.rs`) use a seeded mutator, which can't steer itself toward code paths it hasn't reached.
+- **Coverage-guided fuzzing** with `cargo fuzz`. The compiler is now a library crate (`src/lib.rs`), so this is unblocked but not set up. Today's stress tests (`src/stress.rs`) use a seeded mutator, which can't steer itself toward code paths it hasn't reached.
 - **An outside review:** security-minded people trying to break the key rules and the host before Sentinel is called safe anywhere public.

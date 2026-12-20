@@ -653,8 +653,9 @@ pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<S
     module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals), &function.name)
 }
 
-/// One module holding every function. Only `entry` is exported: an embedder can't call an
-/// inner function directly and hand it raw key handles its callers never had.
+/// One module holding every function. Only `main`, each `export fn` and `entry` are exported: an
+/// embedder can't call an inner function directly and hand it raw key handles its callers never had.
+/// `entry` is the function the CLI or a test runs (`main` for both the CLI and `Program`).
 /// `locals` is the type checker's output, one map per function.
 pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>], entry: &str) -> Result<String, String> {
     let mut module = String::from("(module\n");
@@ -668,7 +669,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut data = Vec::new();
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
-        let export = function.name == entry;
+        let export = function.exported || function.name == "main" || function.name == entry;
         // A function that frees saves the heap mark on entry and writes it back on return,
         // unless nothing in it can take memory, so there is nothing to give back.
         funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: false, loops: Vec::new(), name: &function.name, at: None, facts: facts(function), bounded: Vec::new() })?);

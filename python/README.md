@@ -8,9 +8,15 @@ A typical use: your agent asks a model for a plugin, gets Sentinel source back, 
 
 ## Install
 
-Once published: `pip install sentinel-lang` (wheels for macOS, Linux and Windows, CPython 3.9+). Releases are published by `.github/workflows/pypi.yml` on every `v*` tag, using PyPI trusted publishing.
+```bash
+pip install sentinel-lang
+```
 
-To build it from this repo instead (needs Rust and Python 3.9 or newer). On macOS, use a Python from Homebrew, uv, pyenv or python.org: Apple's `/usr/bin/python3` (from the Command Line Tools) kills any process that runs JIT-compiled code, and Sentinel runs on Wasmtime's JIT.
+Wheels for macOS, Linux and Windows, CPython 3.9+. Releases are published by `.github/workflows/pypi.yml` on every `v*` tag, using PyPI trusted publishing.
+
+On macOS, use a Python from Homebrew, uv, pyenv or python.org: Apple's `/usr/bin/python3` (from the Command Line Tools) kills any process that runs JIT-compiled code, and Sentinel runs on Wasmtime's JIT.
+
+To build it from this repo instead (needs Rust and Python 3.9 or newer):
 
 ```bash
 cd python

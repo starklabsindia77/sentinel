@@ -530,6 +530,74 @@ fn always_returns(stmts: &[Stmt]) -> bool {
     })
 }
 
+/// The parts of a fib-like function that `emit_function` may compile as one call plus a loop:
+///
+/// ```text
+/// fn f(n: Int) -> Int:
+///     if n < K:             (or n <= K)
+///         return n          (or a literal, which is never negative)
+///     return f(n - a) + f(n - b)    (literals a, b >= 1)
+/// ```
+///
+/// with no keys and nothing else in it, so it is pure. It qualifies only when the recursion can
+/// never reach a negative base: it recurses when n >= t (t = K, or K + 1 for <=), and t >= a, b
+/// means every recursive call gets at least 0. Then every value the sum adds up is at least 0, so
+/// adding them in another order traps on overflow exactly when the original does, and otherwise
+/// gives the same total. A call with n < t at the top returns its base and adds nothing.
+struct SelfSum<'a> {
+    param: &'a str,
+    cond: &'a Expr,
+    base: &'a Expr,
+    first: &'a Expr,
+    next: &'a Expr,
+}
+
+fn self_sum(function: &Function) -> Option<SelfSum<'_>> {
+    let [param] = function.params.as_slice() else { return None };
+    if param.ty != "Int" || function.return_type.as_deref() != Some("Int") || !function.uses.is_empty() {
+        return None;
+    }
+    let n = param.name.as_str();
+    let [guard, last] = function.body.as_slice() else { return None };
+    let StmtKind::If { cond, then_body, else_body } = &guard.kind else { return None };
+    let Expr::Compare { op, left, right } = cond else { return None };
+    let (Expr::Var(x), Expr::Int(k)) = (&**left, &**right) else { return None };
+    let t = match op.as_str() {
+        "<" => *k as i128,
+        "<=" => *k as i128 + 1,
+        _ => return None,
+    };
+    let ([then], true) = (then_body.as_slice(), else_body.is_empty()) else { return None };
+    let StmtKind::Return(base) = &then.kind else { return None };
+    let StmtKind::Return(Expr::Binary { op: '+', left: first, right: second }) = &last.kind else { return None };
+    // f(n - c) with a literal c >= 1: returns c
+    let step = |call: &Expr| -> Option<i128> {
+        let Expr::Call { name, args } = call else { return None };
+        let [Expr::Binary { op: '-', left, right }] = args.as_slice() else { return None };
+        match (&**left, &**right) {
+            (Expr::Var(m), Expr::Int(c)) if name == &function.name && m == n && *c >= 1 => Some(*c as i128),
+            _ => None,
+        }
+    };
+    let (a, b) = (step(first)?, step(second)?);
+    let base_ok = match base {
+        Expr::Var(m) => m == n,
+        Expr::Int(c) => *c >= 0,
+        _ => false,
+    };
+    let Expr::Call { args, .. } = &**second else { return None };
+    (x == n && base_ok && t >= a.max(b)).then_some(SelfSum { param: n, cond, base, first, next: &args[0] })
+}
+
+/// `acc + x` with acc and x on the stack, checked unless a dev-only bench build turns checks off.
+fn add_checked(cx: &mut Cx) -> String {
+    if crate::bench("SENTINEL_BENCH_NO_OVERFLOW").is_some() {
+        "i64.add\n    ".into()
+    } else {
+        format!("{CHECKED_ADD}{}\n    ", checked_end(at(cx)))
+    }
+}
+
 /// `a - a / m * m` (the remainder, as Sentinel has no `%`) for one name `a` and a constant
 /// `m >= 1`: returns m. Neither its `*` nor its `-` can overflow, whatever `a` is.
 fn remainder(expr: &Expr) -> Option<i128> {
@@ -550,7 +618,8 @@ fn fits(expr: &Expr, facts: &Facts) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests set this to compile with every check kept, to compare against the analysis.
+    /// Tests set this to compile with every check kept, and no call turned into a loop (see
+    /// `SelfSum`), to compare against the analysis.
     pub static KEEP_CHECKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -654,7 +723,29 @@ fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<Strin
         locals.push_str(" (local $rt.mark i32)");
         body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
     }
-    emit_block(&function.body, cx, &mut locals, &mut body)?;
+    match self_sum(function).filter(|_| !keep_checks()) {
+        // f(n - a) + f(n - b) as a call and a loop: acc + f(n - a), then n - b, and again, until
+        // the base, which returns acc + base. See `SelfSum` for why the result and traps are the same.
+        Some(SelfSum { param, cond, base, first, next }) => {
+            locals.push_str(" (local $rt.acc i64)");
+            body.push_str("loop $rt.again\n    ");
+            emit_expr(cond, cx, &mut body)?;
+            body.push_str("if\n    local.get $rt.acc\n    ");
+            emit_expr(base, cx, &mut body)?;
+            body.push_str(&add_checked(cx));
+            body.push_str("return\n    end\n    ");
+            let mut undo = Vec::new();
+            narrow(cx, narrowings(cond, false, &cx.facts), &mut undo);
+            body.push_str("local.get $rt.acc\n    ");
+            emit_expr(first, cx, &mut body)?;
+            body.push_str(&add_checked(cx));
+            body.push_str("local.set $rt.acc\n    ");
+            emit_expr(next, cx, &mut body)?;
+            restore(cx, undo);
+            body.push_str(&format!("local.set ${param}\n    br $rt.again\n    end\n    "));
+        }
+        None => emit_block(&function.body, cx, &mut locals, &mut body)?,
+    }
     if cx.frees && function.return_type.is_none() {
         body.push_str(FREE_FRAME);
     }

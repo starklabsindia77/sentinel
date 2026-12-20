@@ -1046,6 +1046,41 @@ mod tests {
     }
 
     #[test]
+    fn fib_like_recursion_becomes_a_loop_only_when_provably_the_same() {
+        let looped = |src: &str| super::compile(src, "f").unwrap().contains("loop $rt.again");
+        let fib = |guard: &str, base: &str, a: i64, b: i64| format!("fn f(n: Int) -> Int:\n    if {guard}:\n        return {base}\n    return f(n - {a}) + f(n - {b})\n");
+        // fib itself: one call and a loop, with only the two checked additions left.
+        let plain = fib("n < 2", "n", 1, 2);
+        assert!(looped(&plain));
+        assert_eq!(checks_in(&plain, "f"), (2, 0));
+        for (n, want) in [(i64::MIN, Ok(i64::MIN)), (-3, Ok(-3)), (0, Ok(0)), (1, Ok(1)), (2, Ok(1)), (10, Ok(55)), (30, Ok(832040))] {
+            assert_eq!(compile_and_run(&plain, "f", &[n]), want, "fib({n})");
+        }
+        // Overflow still traps: 2^62 + 2^62 is past MAX.
+        let big = fib("n < 2", "4611686018427387904", 1, 2);
+        assert!(looped(&big));
+        assert_eq!(compile_and_run(&big, "f", &[1]), Ok(1 << 62));
+        assert_eq!(compile_and_run(&big, "f", &[2]), Err("runtime: in function 'f': integer overflow".into()));
+        // Other guards and steps that still never reach a negative base.
+        assert!(looped(&fib("n <= 1", "n", 1, 2)));
+        assert!(looped(&fib("n < 3", "n", 3, 1)));
+        assert!(looped(&fib("n < 1", "1", 1, 1)));
+        // Kept as two calls: a base that can be negative (f(1) = f(0) + f(-1) = -1 here), another
+        // shape, another operator, another function called, a key.
+        let negative = fib("n < 1", "n", 1, 2);
+        assert!(!looped(&negative));
+        assert_eq!(compile_and_run(&negative, "f", &[1]), Ok(-1));
+        assert!(!looped(&fib("n < 2", "n", 1, 3)));
+        assert!(!looped(&fib("n > 2", "n", 1, 2)));
+        assert!(!looped(&fib("n < 2", "n - 1", 1, 2)));
+        assert!(!looped(&plain.replace(") + f(", ") - f(")));
+        assert!(!looped(&plain.replace(") + f(", ") * f(")));
+        assert!(!looped(&plain.replace("f(n - 1) +", "f(n + 1) +")));
+        assert!(!looped(&format!("fn g(n: Int) -> Int:\n    return n\n\n{}", plain.replace("+ f(", "+ g("))));
+        assert!(!looped("fn f(n: Int) -> Int uses Clock:\n    if n < 2:\n        return n\n    return f(n - 1) + f(n - 2)\n"));
+    }
+
+    #[test]
     fn code_that_takes_no_memory_skips_the_heap_mark() {
         let heap = |src: &str, name: &str| {
             let wat = super::compile(src, name).unwrap();

@@ -617,3 +617,53 @@ fn dropped_checks_never_change_behaviour() {
     }
     assert!(traps > 100, "{traps} of the edge-guard runs trapped");
 }
+
+/// Fib-like functions, some that `SelfSum` (in codegen) turns into a call and a loop and many
+/// near misses, one per function in one module: each must return the same value or trap the same
+/// way with and without the transform, for every argument, edges of i64 included.
+#[test]
+fn loops_from_recursion_never_change_behaviour() {
+    let mut rng = Rng(0xf1b_5eed);
+    let mut src = String::from("fn f(which: Int, n: Int) -> Int:\n");
+    let mut count = 0;
+    for _ in 0..240 {
+        let pick = |rng: &mut Rng, items: &[&'static str]| items[rng.below(items.len())];
+        let guard = pick(&mut rng, &["<", "<", "<=", "<=", ">", ">="]);
+        let k = pick(&mut rng, &["0", "1", "2", "3", "4"]);
+        let base = pick(&mut rng, &["n", "n", "0", "1", "7", "1152921504606846976", "4611686018427387904", "9223372036854775807"]);
+        let (a, b) = (pick(&mut rng, &["1", "2", "3"]), pick(&mut rng, &["1", "2", "3"]));
+        let join = pick(&mut rng, &["+", "+", "+", "+", "-", "*"]);
+        src = format!("fn g{count}(n: Int) -> Int:\n    if n {guard} {k}:\n        return {base}\n    return g{count}(n - {a}) {join} g{count}(n - {b})\n\n{src}");
+        src.push_str(&format!("    if which == {count}:\n        return g{count}(n)\n"));
+        count += 1;
+    }
+    src.push_str("    return 0\n");
+    let build = |keep: bool| {
+        crate::codegen::KEEP_CHECKS.with(|k| k.set(keep));
+        let wat = compile(&src, "f").unwrap();
+        crate::codegen::KEEP_CHECKS.with(|k| k.set(false));
+        wat
+    };
+    let (looped, plain) = (build(false), build(true));
+    let transformed = looped.matches("loop $rt.again").count();
+    let ((e1, looped), (e2, plain)) = (crate::load(&looped).unwrap(), crate::load(&plain).unwrap());
+    let go = |e: &_, m: &_, w, n| {
+        let mut host = Host::default();
+        host.max_fuel = 20_000_000;
+        crate::call(e, m, "f", &[w, n], host, std::time::Instant::now()).map(|(r, _)| r)
+    };
+    let (mut compared, mut trapped) = (0, 0);
+    for which in 0..count {
+        for n in [i64::MIN, -5, -1, 0, 1, 2, 3, 4, 5, 8, 13, 17, i64::MAX] {
+            let (x, y) = (go(&e1, &looped, which, n), go(&e2, &plain, which, n));
+            // The loop makes fewer calls, so it uses less fuel and stack: compare runs that ended in both.
+            if [&x, &y].iter().any(|r| r.as_ref().is_err_and(|e| e.contains("fuel") || e.contains("stack"))) {
+                continue;
+            }
+            assert_eq!(x, y, "g{which}({n}) differs once it is a loop:\n{src}");
+            compared += 1;
+            trapped += x.is_err() as usize;
+        }
+    }
+    assert!(transformed > 40 && compared > 1500 && trapped > 100, "{transformed} functions became loops, {compared} runs compared, {trapped} trapped");
+}

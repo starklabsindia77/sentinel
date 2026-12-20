@@ -14,8 +14,6 @@ import os, shutil, statistics, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "..")
 BENCHMARKS = ["fib", "loop", "primes", "text", "list"]
-# The default step budget (4e9) is 0.1–0.4 s of these programs; a bigger budget costs nothing extra.
-FUEL = ["--max-fuel", "1000000000000"]
 
 args = sys.argv[1:]
 runs = 5
@@ -51,7 +49,7 @@ def dev_env(**switches):
     return {**os.environ, **{"SENTINEL_BENCH_" + k: v for k, v in switches.items()}}
 
 def sen(binary, name):
-    return [binary, "run", os.path.join(here, name + ".sen"), *FUEL]
+    return [binary, "run", os.path.join(here, name + ".sen")]
 
 def c_cmd(name):
     exe = os.path.join(tmp, name)

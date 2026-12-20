@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use wasmtime::{Caller, Error, Linker, ResourceLimiter};
 
 /// Default limits, each changed with a `sentinel run` flag (`--max-fuel`, `--max-memory`, `--max-output`).
-/// Fuel is roughly one unit per wasm instruction: fib(35) needs about 1.1 billion.
-pub const DEFAULT_FUEL: u64 = 4_000_000_000;
+/// Fuel is roughly one unit per wasm instruction: fib(35) needs about 0.9 billion, and the default
+/// allows about 0.5–2 s of work.
+pub const DEFAULT_FUEL: u64 = 20_000_000_000;
 pub const DEFAULT_MEMORY: usize = 128 << 20;
 pub const DEFAULT_OUTPUT: usize = 1 << 20;
 

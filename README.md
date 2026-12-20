@@ -144,11 +144,11 @@ hello, Lovelace
 
 `fn main(warden: Warden)` still works and ignores them.
 
-Every run is also bounded. `--max-fuel n` caps how many wasm instructions it may run (default 4 billion, a few seconds' worth), `--max-memory MiB` caps its memory (default 128), and `--max-output KiB` caps what it may print (default 1024). A program that passes a limit stops with an error naming it:
+Every run is also bounded. `--max-fuel n` caps how many wasm instructions it may run (default 20 billion, about 0.5–2 seconds of work), `--max-memory MiB` caps its memory (default 128), and `--max-output KiB` caps what it may print (default 1024). A program that passes a limit stops with an error naming it:
 
 ```
 $ sentinel run examples/reject_runaway_fib.sen
-error: runtime: in function 'fib': program ran out of fuel (limit 4000000000; raise it with --max-fuel)
+error: runtime: in function 'fib': program ran out of fuel (limit 20000000000; raise it with --max-fuel)
 ```
 
 ### Showcase: an untrusted plugin

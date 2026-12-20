@@ -4,7 +4,7 @@ Phase 1 of the speed work measured and explained the gap; the sections up to "Ph
 
 **Machine:** Apple silicon (arm64), macOS 26 (Darwin 25.6). C uses Apple clang 21 with `cc -O2`. JavaScript is Node 25.5 and Python is 3.9. Sentinel runs on Wasmtime 51 with Cranelift. Binaryen `wasm-opt` is version 134.
 
-**Method:** `python3 bench/run.py`. Each program runs once untimed, then 5 times, and the median is kept. *Work* is the total minus the median start-up of an empty program run the same way. *vs C* is work divided by C's work. Sentinel runs with `--max-fuel 1000000000000`. Metering stays on; only the budget is larger (see the loop note below).
+**Method:** `python3 bench/run.py`. Each program runs once untimed, then 5 times, and the median is kept. *Work* is the total minus the median start-up of an empty program run the same way. *vs C* is work divided by C's work. Sentinel runs with the default fuel budget, 2e10 since Phase 2 (Phase 1 and 2 runs used `--max-fuel 1000000000000`; metering is on either way and the budget's size costs nothing).
 
 **Noise:** other jobs were running on the machine (load average 3–9), so treat ±10% as noise. All tables come from one run. Two earlier runs gave the same ratios, except one loop run slowed down under load and was redone. For comparison with the README, `fib(35)` stays as it is, even though C finishes it in 0.016 s, below the 0.05–0.5 s target. The other C programs take 0.06–0.14 s.
 
@@ -241,6 +241,8 @@ Wasmtime charges fuel per Wasm operator, so removing checks also stretches the b
 | list | 7.40e9 | 5.58e9 (−25%) | 36e9 | 0.11 s |
 
 So the default 4e9 now allows 0.1–0.4 s of work, or 85 million passes of `loop` (Phase 1: 27 million). Three of the five benchmarks still need a bigger budget. The default is unchanged. A default of 2e10 would allow 0.5–2 s, which matches the comment in `examples/reject_runaway_fib.sen` that the default stops a runaway program "within a second or two" and would let every benchmark here run without `--max-fuel`. That is a policy choice, for the PR to propose, not one this measurement settles.
+
+**Default raised to 2e10** (after Phase 2, approved). Every benchmark now runs without `--max-fuel`, and `examples/reject_runaway_fib.sen` still stops, after about 1.6 s of CPU time.
 
 Wasmtime also charges a fixed 16385 fuel to copy a module's data in when it is instantiated, before `main` runs. Phase 1 paid it only for programs with Text literals. Now every program with a check has data (the function names for `rt.where`), so with a limit under about 20000 the program runs out before `main` and the error can't name a function. The cost is 0.0004% of the default.
 

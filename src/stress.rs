@@ -88,7 +88,7 @@ fn must_not_panic(src: &str, what: &str) {
     let result = std::panic::catch_unwind(|| {
         if let Ok(wat) = compile(src, "main") {
             // Wasm that compiles must load: a load error means codegen emitted bad wasm.
-            // Mutants of the runaway-fib example would each burn the default 4 billion fuel.
+            // Mutants of the runaway-fib example would each burn the default 20 billion fuel.
             let mut host = Host::default();
             host.max_fuel = 50_000_000;
             if let Err(e) = run(&wat, "main", &[], host) {

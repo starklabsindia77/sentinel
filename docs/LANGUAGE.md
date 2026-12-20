@@ -277,7 +277,7 @@ Every run has limits, and passing one stops the program:
 
 | Flag | Limits | Default | Error |
 |------|--------|---------|-------|
-| `--max-fuel n` | wasm instructions run, counted as fuel (about one unit each; `fib(35)` takes about 1.1 billion) | 4 billion | `in function 'f': program ran out of fuel` |
+| `--max-fuel n` | wasm instructions run, counted as fuel (about one unit each; `fib(35)` takes about 0.9 billion) | 20 billion (about 0.5–2 s of work) | `in function 'f': program ran out of fuel` |
 | `--max-memory MiB` | the module's linear memory | 128 | `program ran out of memory` |
 | `--max-output KiB` | bytes printed, newlines included | 1024 | `program printed more than N KiB` |
 

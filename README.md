@@ -202,7 +202,7 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 | JavaScript (Node 25) | 0.076 s | 0.019 s | 0.057 s |
 | Python 3.9 | 1.272 s | 0.011 s | 1.261 s |
 
-Sentinel's start-up includes compiling the program and its standard library; Wasmtime then runs it as native code. Its work time includes the step budget (fuel) and overflow checks, which roughly double it: without them it ran about 1.7× faster than JavaScript. This measures calls and integer arithmetic only, not text, lists or memory.
+Sentinel's start-up includes compiling the program and its standard library; Wasmtime then runs it as native code. Its work time includes the step budget (fuel) and overflow checks. Fuel costs almost nothing: with no step limit at all, work time stays about 0.063 s. The overflow checks account for the gap to JavaScript: without both, Sentinel ran about 1.7× faster than JavaScript. This measures calls and integer arithmetic only, not text, lists or memory.
 
 ## Layout
 

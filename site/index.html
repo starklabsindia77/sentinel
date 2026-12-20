@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sentinel: a security-first programming language</title>
-<meta name="description" content="Sentinel is a small, statically typed language that compiles to WebAssembly. Programs can't touch files, the network, the clock or randomness without a permission key.">
+<title>Sentinel: run code you didn't write, safely</title>
+<meta name="description" content="Sentinel lets your app run AI-generated code, plugins and user scripts with exactly the access you choose. Every program declares what it may touch; everything else is refused.">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <style>
   :root {
@@ -51,16 +51,78 @@
   <header>
     <span class="badge">v0.2.0 · early research prototype · Apache 2.0</span>
     <h1><img src="logo.svg" alt="" width="52" height="52" class="logo">Sentinel</h1>
-    <p class="lede">A small, statically typed language that compiles to WebAssembly. A Sentinel program can't touch files, the network, the clock or randomness unless it is handed a <strong>permission key</strong>.</p>
+    <p class="lede"><strong>Run code you didn't write, without trusting it.</strong> AI-generated tools, third-party plugins, user scripts: Sentinel lets your app run them with exactly the access you choose, and nothing more.</p>
+    <p>Every Sentinel program says up front what it may touch. Your app decides what it actually gets. Everything else is refused: first by the compiler, before the code runs, and again by the runtime while it runs.</p>
     <nav class="links" aria-label="Project links">
+      <a href="#start">Get started</a>
       <a href="https://github.com/starklabsindia77/sentinel">GitHub</a>
-      <a href="https://github.com/starklabsindia77/sentinel/releases/latest">Downloads</a>
       <a href="https://github.com/starklabsindia77/sentinel/blob/main/docs/LANGUAGE.md">Language guide</a>
       <a href="https://github.com/starklabsindia77/sentinel/blob/main/docs/SECURITY_MODEL.md">Security model</a>
     </nav>
   </header>
 
-  <h2 id="install">Install</h2>
+  <h2 id="why">Why it exists</h2>
+  <p>More and more of the code an app runs was not written by its own team. An AI agent writes a tool on the fly. A customer uploads a script. A partner ships a plugin. Today the choices are poor: run it with full access and hope, or wrap it in a container that is heavy, slow to start and hard to get right.</p>
+  <p>Sentinel is a small language built for this one job. Untrusted code gets useful power, such as reading the files you allow, with hard limits on everything else. It is one library call, and it starts in a few milliseconds.</p>
+
+  <h2 id="who">Who it helps</h2>
+  <div class="grid">
+    <div class="card"><b>You're building an AI agent</b><span>Let the model write a tool, then run it with one folder and a time budget. If the tool misbehaves, the call is refused, and the error goes back to the model to fix.</span></div>
+    <div class="card"><b>You want plugins in your app</b><span>Let others extend your product. Each plugin's signature shows exactly what it touches, so you can review it in seconds.</span></div>
+    <div class="card"><b>Your users write scripts</b><span>Formulas, rules, automations. Users can customise your product, but they can't break it or snoop on other data.</span></div>
+    <div class="card"><b>You review code</b><span>Without <code>uses Net</code> in its signature, a function can't even compile if it calls the network.</span></div>
+  </div>
+
+  <h2 id="python">Run a plugin from Python</h2>
+<pre><code><span class="kw">from</span> sentinel <span class="kw">import</span> Program, Host
+
+prog = Program.compile(plugin_source)       <span class="cm"># e.g. code a model just wrote</span>
+host = Host(allow_files=[<span class="str">"data/"</span>])           <span class="cm"># the only thing it may touch</span>
+result = prog.call(<span class="str">"report"</span>, host, <span class="str">"data/notes.txt"</span>)
+print(result.value, result.output)</code></pre>
+  <p>Whatever the plugin was written to do, it gets:</p>
+  <div class="grid">
+    <div class="card"><b>No network</b><span>A request for network access is refused before the code runs.</span></div>
+    <div class="card"><b>No other files</b><span>Paths are checked against what you allowed. <code>..</code> and symlink tricks don't escape.</span></div>
+    <div class="card"><b>No runaway loops</b><span>A step budget stops code that never ends, at the same point every time.</span></div>
+    <div class="card"><b>No memory or output floods</b><span>Memory and printed output are capped for each call.</span></div>
+    <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox, so nothing carries over to the next one.</span></div>
+    <div class="card"><b>No forged keys</b><span>Access comes only from your app. Code can't invent it, and your Python never holds it.</span></div>
+  </div>
+  <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first one runs; the other four are refused or stopped. The Python package builds from the repo today and will be on PyPI soon.</p>
+
+  <h2 id="keys">The code says what it touches</h2>
+  <p>Access works through <strong>keys</strong>. Each function lists the keys it uses, the compiler checks every call against that list, and only the host can hand keys out.</p>
+<pre><code><span class="kw">fn</span> read_note(file: <span class="key">File</span>) -&gt; Result(Text) <span class="kw">uses</span> <span class="key">File</span>:
+    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
+
+<span class="kw">fn</span> peek(file: <span class="key">File</span>) -&gt; Result(Text):
+    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
+<span class="cm"># error: line 5: 'read' needs the File key, which this function does not list in uses
+#        (add uses File after its return type)</span></code></pre>
+  <div class="grid">
+    <div class="card"><b>File · Net · Clock · Random</b><span>One key kind for each outside resource a program might reach.</span></div>
+    <div class="card"><b>Warden</b><span>The starting key. Only <code>main</code> gets it, and only it can make other keys.</span></div>
+    <div class="card"><b>Checked twice</b><span>The compiler rejects code that uses a key it didn't declare. The runtime checks every key again.</span></div>
+  </div>
+
+  <h2 id="ai">Built for AI to write</h2>
+  <div class="grid">
+    <div class="card"><b>Plain syntax</b><span>Python-style indentation, static types, and one obvious way to do things, so there's little for a model to get wrong.</span></div>
+    <div class="card"><b>Errors that teach</b><span>Each error names the rule broken and says how to fix it, so a model can repair its code from the message alone.</span></div>
+    <div class="card"><b>Measured, not claimed</b><span>A built-in test of 22 tasks checks how often models write correct Sentinel on the first try. Results will be published here.</span></div>
+  </div>
+
+  <h2 id="speed">Fast enough for real work</h2>
+  <p>Programs compile to WebAssembly and run as native code. All safety checks stay on: overflow, list bounds and the step budget. Work time, compared with C:</p>
+  <div class="grid">
+    <div class="card"><b>Primes</b><span>Sentinel 1.2× C · JavaScript 1.6× · Python 86×</span></div>
+    <div class="card"><b>Tight loop</b><span>Sentinel 2.5× C · JavaScript 33× · Python 188×</span></div>
+    <div class="card"><b>Recursive calls</b><span>Sentinel 2.7× C · JavaScript 3.3× · Python 72×</span></div>
+  </div>
+  <p class="note">Apple-silicon Mac, median of 5 runs. Every benchmark and how to rerun it is in <a href="https://github.com/starklabsindia77/sentinel/blob/main/bench/RESULTS.md">bench/RESULTS.md</a>.</p>
+
+  <h2 id="start">Get started</h2>
   <div class="tabs" role="tablist" aria-label="Operating system">
     <button role="tab" id="tab-unix" aria-controls="panel-unix" aria-selected="true">macOS / Linux</button>
     <button role="tab" id="tab-win" aria-controls="panel-win" aria-selected="false" tabindex="-1">Windows</button>
@@ -71,53 +133,20 @@
   <div class="panel" id="panel-win" role="tabpanel" aria-labelledby="tab-win" hidden>
     <pre><code>irm https://github.com/starklabsindia77/sentinel/releases/latest/download/sentinel-installer.ps1 | iex</code></pre>
   </div>
-  <p class="note">Installs <code>sentinel</code> into <code>~/.cargo/bin</code>. No Rust needed. Prefer a file? Download an archive for your system from the <a href="https://github.com/starklabsindia77/sentinel/releases/latest">releases page</a>. Binaries aren't code-signed yet, so your OS may warn about an unknown publisher. From source: <code>cargo install --git https://github.com/starklabsindia77/sentinel</code>.</p>
-
-  <h2 id="first-program">Your first program</h2>
-  <p>Save this as <code>hello.sen</code>:</p>
+  <p class="note">No Rust needed. Binaries aren't code-signed yet, so your OS may warn about an unknown publisher. You can also download an archive for your system from the <a href="https://github.com/starklabsindia77/sentinel/releases/latest">releases page</a>.</p>
+  <p>Save this as <code>hello.sen</code> and run <code>sentinel run hello.sen</code>:</p>
 <pre><code><span class="kw">fn</span> main(warden: <span class="key">Warden</span>) -&gt; Int:
     print(<span class="str">"Hello from Sentinel"</span>)
     <span class="kw">return</span> 0</code></pre>
-  <p>Run it:</p>
-  <pre><code>sentinel run hello.sen</code></pre>
-  <p>Every program starts at <code>main</code>, which receives the one starting key, <code>Warden</code>. <code>print</code> needs no key.</p>
-
-  <h2 id="keys">Permission keys</h2>
-  <div class="grid">
-    <div class="card"><b>Warden</b><span>The only starting key. Only <code>main</code> gets it, and it's the only way to make other keys.</span></div>
-    <div class="card"><b>File · Net · Clock · Random</b><span>One key kind per outside resource a program might reach.</span></div>
-    <div class="card"><b>uses</b><span>Every function lists the keys it needs. Callers list their callees' keys too.</span></div>
-    <div class="card"><b>No forging</b><span>Keys can be passed down, never invented. The host checks every key at runtime.</span></div>
-  </div>
-<pre><code><span class="kw">fn</span> read_note(file: <span class="key">File</span>) -&gt; Result(Text) <span class="kw">uses</span> <span class="key">File</span>:
-    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
-
-<span class="kw">fn</span> main(warden: <span class="key">Warden</span>) -&gt; Int <span class="kw">uses</span> <span class="key">File</span>:
-    <span class="kw">match</span> read_note(file_key(warden)):
-        ok(text):
-            print(text)
-            <span class="kw">return</span> 0
-        err(e):
-            print(<span class="str">"could not read: "</span> + e)
-            <span class="kw">return</span> 1</code></pre>
-
-  <h2 id="grants">Everything is refused by default</h2>
-  <p>The person running a program decides what it may touch, on the command line:</p>
+  <p>On the command line, the person running a program grants access:</p>
 <pre><code>sentinel run notes.sen --allow-file notes.txt   <span class="cm"># may read this file (repeat for more)</span>
 sentinel run game.sen --allow-random            <span class="cm"># may use randomness</span>
 sentinel run timer.sen --allow-clock            <span class="cm"># may read the clock</span></code></pre>
-  <p>Without the flag, the same program is refused at runtime: <code>error: runtime: this host grants no File access</code>. Network access is always refused in this version.</p>
 
-  <h2 id="checker">Caught before it runs</h2>
-  <p>A function that uses a key without listing it in <code>uses</code> is rejected by the type checker:</p>
-<pre><code><span class="kw">fn</span> peek(file: <span class="key">File</span>) -&gt; Result(Text):
-    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
-<span class="cm"># error: line 2: 'read' needs the File key, which this function does not list in uses
-<span class="cm">#        (add uses File after its return type)</span></code></pre>
-  <p>So a plugin that secretly tries to reach the network can't even compile unless its signature says <code>uses Net</code>. Anyone reviewing it sees that first.</p>
-
-  <h2 id="status">Status</h2>
-  <p>Sentinel is an early research prototype. It has functions, <code>Int</code>, <code>Bool</code>, <code>Text</code>, <code>Result</code>, lists, records, bounded <code>for</code> loops and a small standard library. It ships with a formatter (<code>sentinel fmt</code>), a VS Code syntax extension and fuzz and stress tests. There are no classes or generics yet. The compiler is written in Rust and runs programs in <a href="https://wasmtime.dev">Wasmtime</a>.</p>
+  <h2 id="next">Where it's going</h2>
+  <p><b>Today:</b> the <code>sentinel</code> command line, a Python package, keys for files, clock and randomness, and functions an app may call with <code>export fn</code>.<br>
+  <b>Next:</b> the Python package on PyPI, a Node.js package, running in the browser, and network access limited to the hosts you allow.</p>
+  <p>Sentinel is an early research prototype. It has not had an outside security audit yet. If you find a way to break it, please <a href="https://github.com/starklabsindia77/sentinel/security/advisories/new">report it privately</a>. Ideas and questions are welcome in <a href="https://github.com/starklabsindia77/sentinel/issues">issues</a>.</p>
 
   <footer>
     Sentinel is open source under the Apache 2.0 license. <a href="https://github.com/starklabsindia77/sentinel">Source on GitHub</a> · <a href="https://github.com/starklabsindia77/sentinel/issues">Report an issue</a>

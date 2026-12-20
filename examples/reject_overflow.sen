@@ -1,0 +1,8 @@
+# Int is 64 bits. Going past the largest one stops the program; it never wraps around to a negative number.
+# reject: in function 'double': integer overflow
+
+fn double(n: Int) -> Int:
+    return n + n
+
+fn main() -> Int:
+    return double(9223372036854775807)

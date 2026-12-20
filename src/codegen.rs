@@ -139,6 +139,43 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $b
     i64.div_s
     call $rt.cell)
+  ;; + - * stop the program on overflow instead of wrapping. The trap is wasm's own integer-overflow
+  ;; trap (MIN / -1), which the runner reports as "integer overflow".
+  (func $rt.overflow
+    i64.const -9223372036854775808
+    i64.const -1
+    i64.div_s
+    drop)
+  ;; a * b overflowed unless a is 0 or the wrapped product divided by a gives b back (MIN * -1 can't be divided back, so it is checked first)
+  (func $rt.mul (param $a i64) (param $b i64) (result i64) (local $r i64)
+    local.get $a
+    i64.const -1
+    i64.eq
+    local.get $b
+    i64.const -9223372036854775808
+    i64.eq
+    i32.and
+    if
+      call $rt.overflow
+    end
+    local.get $a
+    local.get $b
+    i64.mul
+    local.set $r
+    local.get $a
+    i64.eqz
+    i32.eqz
+    if
+      local.get $r
+      local.get $a
+      i64.div_s
+      local.get $b
+      i64.ne
+      if
+        call $rt.overflow
+      end
+    end
+    local.get $r)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -286,6 +323,8 @@ fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
         None => String::new(),
     };
 
+    // Scratch for checked + and - (inlined, since they are the hottest operations): see `CHECKED`.
+    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64)");
     if cx.frees {
         locals.push_str(" (local $rt.mark i32)");
         body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
@@ -322,6 +361,12 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
         other => Err(other),
     }
 }
+
+/// Checked `a + b` and `a - b`, with both operands on the stack: overflow happened when the
+/// result's sign differs from both operands' (add) or from a's while a and b differ in sign (sub).
+const CHECKED_ADD: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.add\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.r\n    local.get $rt.b\n    i64.xor\n    i64.and";
+const CHECKED_SUB: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.sub\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.a\n    local.get $rt.b\n    i64.xor\n    i64.and";
+const CHECKED_END: &str = "\n    i64.const 0\n    i64.lt_s\n    if\n    call $rt.overflow\n    end\n    local.get $rt.r";
 
 const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
@@ -542,9 +587,10 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             emit_expr(right, cx, out)?;
             let instr = match *op {
                 '+' if text => "call $rt.text_join",
-                '+' => "i64.add",
-                '-' => "i64.sub",
-                '*' => "i64.mul",
+                '+' => &format!("{CHECKED_ADD}{CHECKED_END}"),
+                '-' => &format!("{CHECKED_SUB}{CHECKED_END}"),
+                '*' => "call $rt.mul",
+                // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form
                 '/' => "i64.div_s",
                 other => return Err(format!("no instruction for operator '{}'", other)),
             };

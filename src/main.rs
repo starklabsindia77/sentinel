@@ -211,10 +211,13 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
 }
 
 /// A trap's root cause is the host's message, without the wasm backtrace. A limit the
-/// program hit also says which function it was in.
+/// program hit, or an arithmetic error, also says which function it was in.
 fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
     let what = match e.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) => format!("program ran out of fuel (limit {max_fuel}; raise it with --max-fuel)"),
+        // from + - * (see $rt.overflow) and from MIN / -1
+        Some(Trap::IntegerOverflow) => "integer overflow".to_string(),
+        Some(Trap::IntegerDivisionByZero) => "division by zero (div(a, b) returns a Result instead)".to_string(),
         _ => return format!("runtime: {}", e.root_cause()),
     };
     // Frames run innermost first; skip the runtime's own helpers (`rt.alloc`, ...).
@@ -785,7 +788,27 @@ mod tests {
     fn division_by_zero_traps_as_err() {
         let src = "fn quot(a: Int, b: Int) -> Int:\n    return a / b\n";
         let err = compile_and_run(src, "quot", &[1, 0]).unwrap_err();
-        assert!(err.starts_with("runtime: "), "{}", err);
+        assert_eq!(err, "runtime: in function 'quot': division by zero (div(a, b) returns a Result instead)");
+        assert_eq!(compile_and_run(src, "quot", &[i64::MIN, -1]), Err("runtime: in function 'quot': integer overflow".into()));
+        assert_eq!(compile_and_run(src, "quot", &[i64::MIN, 1]), Ok(i64::MIN));
+    }
+
+    #[test]
+    fn overflow_traps_instead_of_wrapping() {
+        let ops = [("add", '+'), ("sub", '-'), ("mul", '*')];
+        let src: String = ops.iter().map(|(name, op)| format!("fn {name}(a: Int, b: Int) -> Int:\n    return a {op} b\n\n")).collect();
+        let overflow = |name: &str| Err(format!("runtime: in function '{name}': integer overflow"));
+        let (max, min) = (i64::MAX, i64::MIN);
+        for (name, a, b) in [("add", max, 1), ("add", min, -1), ("sub", min, 1), ("sub", max, -1), ("sub", 0, min), ("mul", max, 2), ("mul", min, -1), ("mul", -1, min), ("mul", 1 << 32, 1 << 32)] {
+            assert_eq!(compile_and_run(&src, name, &[a, b]), overflow(name), "{name}({a}, {b})");
+        }
+        // The edges themselves are fine.
+        for (name, a, b, want) in [("add", max, 0, max), ("add", min, max, -1), ("sub", min, -1, min + 1), ("sub", -1, max, min), ("mul", min, 1, min), ("mul", -1, max, -max), ("mul", 0, min, 0), ("mul", 1 << 31, 1 << 31, 1 << 62), ("mul", -3, 7, -21)] {
+            assert_eq!(compile_and_run(&src, name, &[a, b]), Ok(want), "{name}({a}, {b})");
+        }
+        // Nested checked operations keep their operands apart.
+        let nested = "fn f(a: Int, b: Int) -> Int:\n    return a + b - a * b + b * b - a - b * a\n";
+        assert_eq!(compile_and_run(nested, "f", &[7, 3]), Ok(-30));
     }
 
     #[test]

@@ -23,7 +23,12 @@ const BUILTINS: [(&str, &str, &str); 9] = [
 /// 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err (payload is Text).
 /// A List is a pointer to `[len: i32][item: 8 bytes]...`; i32 items (Bool, Text) are widened to i64.
 /// A record is laid out like a List of its fields, in order; field offsets are known when compiling.
-// shortcut: memory is a bump allocator that never frees; add freeing (or a GC) once programs run long.
+// Memory is a bump allocator, freed by resetting `$rt.heap` to a mark. Nothing can be assigned
+// or mutated after it is built, so a value made during a call or a loop pass can only escape
+// through the call's result. A call whose result holds no pointer (see `frees`), and every pass
+// of a `for` loop, therefore give back everything they allocated when they end.
+// shortcut: a call returning Text, a List, a Result or a record keeps its scratch memory until an
+// enclosing loop pass or Int-returning caller ends; copy the result out if that ever matters.
 const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
     global.get $rt.heap
     local.set $p
@@ -134,6 +139,43 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $b
     i64.div_s
     call $rt.cell)
+  ;; + - * stop the program on overflow instead of wrapping. The trap is wasm's own integer-overflow
+  ;; trap (MIN / -1), which the runner reports as "integer overflow".
+  (func $rt.overflow
+    i64.const -9223372036854775808
+    i64.const -1
+    i64.div_s
+    drop)
+  ;; a * b overflowed unless a is 0 or the wrapped product divided by a gives b back (MIN * -1 can't be divided back, so it is checked first)
+  (func $rt.mul (param $a i64) (param $b i64) (result i64) (local $r i64)
+    local.get $a
+    i64.const -1
+    i64.eq
+    local.get $b
+    i64.const -9223372036854775808
+    i64.eq
+    i32.and
+    if
+      call $rt.overflow
+    end
+    local.get $a
+    local.get $b
+    i64.mul
+    local.set $r
+    local.get $a
+    i64.eqz
+    i32.eqz
+    if
+      local.get $r
+      local.get $a
+      i64.div_s
+      local.get $b
+      i64.ne
+      if
+        call $rt.overflow
+      end
+    end
+    local.get $r)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -219,16 +261,24 @@ struct Cx<'a> {
     records: &'a [Record],
     locals: &'a HashMap<String, String>,
     data: &'a mut Vec<u8>,
+    /// Whether this function resets the heap to its entry mark when it returns.
+    frees: bool,
+}
+
+/// A function frees its memory on return unless its result could point into that memory.
+fn frees(function: &Function) -> bool {
+    function.return_type.as_deref().is_none_or(|ty| matches!(ty, "Int" | "Bool" | "File" | "Net" | "Clock" | "Random"))
 }
 
 #[cfg(test)]
 pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<String, String> {
-    module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals))
+    module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals), &function.name)
 }
 
-/// One module holding every function, each exported under its own name.
+/// One module holding every function. Only `entry` is exported: an embedder can't call an
+/// inner function directly and hand it raw key handles its callers never had.
 /// `locals` is the type checker's output, one map per function.
-pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>]) -> Result<String, String> {
+pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>], entry: &str) -> Result<String, String> {
     let mut module = String::from("(module\n");
     for (name, param, result) in BUILTINS {
         let result = if result.is_empty() { String::new() } else { format!(" (result {result})") };
@@ -239,7 +289,8 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut data = Vec::new();
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
-        funcs.push_str(&emit_function(function, &mut Cx { functions, records, locals, data: &mut data })?);
+        let export = function.name == entry;
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function) })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
@@ -254,7 +305,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     Ok(module)
 }
 
-fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
+fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<String, String> {
     let mut params = String::new();
     let mut locals = String::new();
     let mut body = String::new();
@@ -274,15 +325,25 @@ fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
         None => String::new(),
     };
 
+    // Scratch for checked + and - (inlined, since they are the hottest operations): see `CHECKED`.
+    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64)");
+    if cx.frees {
+        locals.push_str(" (local $rt.mark i32)");
+        body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
+    }
     emit_block(&function.body, cx, &mut locals, &mut body)?;
+    if cx.frees && function.return_type.is_none() {
+        body.push_str(FREE_FRAME);
+    }
     // Wasm cannot see that every path returned (the type checker guarantees it), so
     // mark the fall-through after an if/else as unreachable to satisfy validation.
     if function.return_type.is_some() {
         body.push_str("unreachable\n    ");
     }
 
+    let export = if export { format!(" (export \"{}\")", function.name) } else { String::new() };
     Ok(format!(
-        "  (func ${name} (export \"{name}\"){}{}{}\n    {}  )\n",
+        "  (func ${name}{export}{}{}{}\n    {}  )\n",
         params,
         result,
         locals,
@@ -304,6 +365,14 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     }
 }
 
+/// Checked `a + b` and `a - b`, with both operands on the stack: overflow happened when the
+/// result's sign differs from both operands' (add) or from a's while a and b differ in sign (sub).
+const CHECKED_ADD: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.add\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.r\n    local.get $rt.b\n    i64.xor\n    i64.and";
+const CHECKED_SUB: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.sub\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.a\n    local.get $rt.b\n    i64.xor\n    i64.and";
+const CHECKED_END: &str = "\n    i64.const 0\n    i64.lt_s\n    if\n    call $rt.overflow\n    end\n    local.get $rt.r";
+
+const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
+
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
 fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String) -> Result<(), String> {
     for stmt in stmts {
@@ -317,6 +386,9 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
             }
             StmtKind::Return(expr) => {
                 emit_expr(expr, cx, out)?;
+                if cx.frees {
+                    out.push_str(FREE_FRAME);
+                }
                 out.push_str("return\n    ");
             }
             StmtKind::If { cond, then_body, else_body } => {
@@ -345,15 +417,17 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 // Both bounds are read once, before the first pass, and nothing can assign to the
                 // counter, so the pass count is fixed at entry. `i < end` before `+ 1` means no overflow.
                 let end_local = format!("{var}.end");
-                locals.push_str(&format!(" (local ${var} i64) (local ${end_local} i64)"));
+                let mark = format!("{var}.mark");
+                locals.push_str(&format!(" (local ${var} i64) (local ${end_local} i64) (local ${mark} i32)"));
                 emit_expr(start, cx, out)?;
                 out.push_str(&format!("local.set ${var}\n    "));
                 emit_expr(end, cx, out)?;
                 out.push_str(&format!(
-                    "local.set ${end_local}\n    block\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
+                    "local.set ${end_local}\n    global.get $rt.heap\n    local.set ${mark}\n    block\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
                 ));
                 emit_block(body, cx, locals, out)?;
-                out.push_str(&format!("local.get ${var}\n    i64.const 1\n    i64.add\n    local.set ${var}\n    br 0\n    end\n    end\n    "));
+                // A pass's values die with it (a `return` inside the pass leaves before this point).
+                out.push_str(&format!("local.get ${mark}\n    global.set $rt.heap\n    local.get ${var}\n    i64.const 1\n    i64.add\n    local.set ${var}\n    br 0\n    end\n    end\n    "));
             }
             StmtKind::Expr(expr) => {
                 emit_expr(expr, cx, out)?;
@@ -516,9 +590,10 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             emit_expr(right, cx, out)?;
             let instr = match *op {
                 '+' if text => "call $rt.text_join",
-                '+' => "i64.add",
-                '-' => "i64.sub",
-                '*' => "i64.mul",
+                '+' => &format!("{CHECKED_ADD}{CHECKED_END}"),
+                '-' => &format!("{CHECKED_SUB}{CHECKED_END}"),
+                '*' => "call $rt.mul",
+                // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form
                 '/' => "i64.div_s",
                 other => return Err(format!("no instruction for operator '{}'", other)),
             };

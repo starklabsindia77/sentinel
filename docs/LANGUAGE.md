@@ -50,7 +50,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 ## Expressions
 
 - Integer literals, `true`, `false`, and names.
-- `+ - * /` on `Int`, with the usual precedence. `/` by zero, or the minimum Int divided by `-1`, is a runtime trap that stops the program. Use `div` to handle those cases instead.
+- `+ - * /` on `Int`, with the usual precedence. `Int` is 64 bits. A `+`, `-` or `*` whose result doesn't fit stops the program with "integer overflow"; it never wraps around. `/` by zero stops it with "division by zero", and the minimum Int divided by `-1` with "integer overflow". Each error names the function it happened in. Use `div` to handle division errors instead.
 - `div(a, b)` gives a `Result(Int)`: `ok(a / b)`, or `err("division by zero")`, or `err("division overflow")` for the minimum Int divided by `-1`. It needs no key. The quotient rounds toward zero, like `/`.
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
 - Calls: `f(a, b)`.
@@ -63,7 +63,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `print(t)` writes `t` and a newline to the host's output. It needs no key, because the output goes only to the host, which decides what to do with it.
 - `Text` can be a parameter, return or `let` type.
 
-At runtime a Text is an `i32` pointer to `[len: i32][bytes]` in the module's memory. Literals live in a data segment; joined Texts come from a bump allocator that never frees.
+At runtime a Text is an `i32` pointer to `[len: i32][bytes]` in the module's memory. Literals live in a data segment; joined Texts come from a bump allocator. Nothing can change once it is made, so a value built inside a call or a loop pass can only leave it as the call's result. The allocator gives memory back at two points: at the end of each `for` pass, and when a function returns `Int`, `Bool`, a key, or nothing. A function returning Text, a List, a Result or a record keeps its scratch memory until one of those points comes around it. A long loop that builds Text therefore runs in flat memory (`examples/long_text_loop.sen`).
 
 ```
 fn greet(name: Text) -> Text:
@@ -162,6 +162,7 @@ for i in range(start, end):
 - The body may run zero times, so a `return` inside a loop never counts as returning on every path. The function still needs a `return` after the loop.
 - Key rules are the same inside a loop as anywhere else.
 - With no assignment yet, a loop can't keep a running total. Use it for early returns and for calls like `print`, and use recursion to accumulate.
+- Memory a pass allocates (joined Text, lists, `read` results) is freed when the pass ends, so a long loop doesn't grow memory.
 
 ## Standard library
 
@@ -194,9 +195,10 @@ The type checker decides who may hold a key. The host (the Rust program running 
 - `main`'s Warden is issued by the host when the program starts. Callers don't pass it in.
 - `file_key(warden)` gives a File key for the one file the host allows. If the host allows no file, the call fails with "this host grants no File access".
 - `read(file)` returns a `Result(Text)`: ok with the file's contents, or `err("file not found")` if the allowed file doesn't exist. A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
-- `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6.
+- `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6, drawn from the operating system's cryptographic random number generator. All six faces are equally likely.
 - The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
-- Every other runtime failure (a refused key, a forged handle, division by zero) stops the program. The host turns it into an error, and the program cannot catch it.
+- Every other runtime failure (a refused key, a forged handle, division by zero, overflow, a limit below) stops the program. The host turns it into an error, and the program cannot catch it.
+- A compiled module exports only `main` (or the function the embedder asked to compile), so code outside the module can't call an inner function and pass it a handle.
 
 ```
 fn show(file: File) -> Int uses File:
@@ -219,9 +221,20 @@ When the host allows `examples/notes.txt`, `main()` prints the file and returns 
 
 ```
 sentinel run app.sen [--allow-file path] [--allow-clock] [--allow-random]
+                     [--max-fuel n] [--max-memory MiB] [--max-output KiB]
 ```
 
 This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags, and refuses everything by default: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access". Flags can come in any order; a second `--allow-file` is a usage error. From the repo, use `cargo run -- run app.sen ...`.
+
+Every run has limits, and passing one stops the program:
+
+| Flag | Limits | Default | Error |
+|------|--------|---------|-------|
+| `--max-fuel n` | wasm instructions run, counted as fuel (about one unit each; `fib(35)` takes about 1.1 billion) | 4 billion | `in function 'f': program ran out of fuel` |
+| `--max-memory MiB` | the module's linear memory | 128 | `program ran out of memory` |
+| `--max-output KiB` | bytes printed, newlines included | 1024 | `program printed more than N KiB` |
+
+Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit.
 
 ## Tooling
 

@@ -9,7 +9,7 @@ mod stress;
 
 use parser::Parser;
 use host::Host;
-use wasmtime::{Engine, Linker, Module, Store, Val};
+use wasmtime::{Config, Engine, Linker, Module, Store, Trap, Val, WasmBacktrace};
 
 
 #[derive(Debug, PartialEq)]
@@ -175,7 +175,7 @@ fn compile(source: &str, name: &str) -> Result<String, String> {
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
-    codegen::module_to_wat(&functions, &records, &locals).map_err(|e| format!("codegen: {}", e))
+    codegen::module_to_wat(&functions, &records, &locals, name).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
@@ -188,24 +188,46 @@ fn run(wat: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
 /// Like `run`, but also returns what the program printed.
 fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<(i64, String), String> {
     let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
-    let engine = Engine::default();
+    let engine = Engine::new(Config::new().consume_fuel(true)).map_err(rt)?;
     let module = Module::new(&engine, wat).map_err(rt)?;
     let mut linker = Linker::new(&engine);
     host::link(&mut linker).map_err(rt)?;
     host.start();
+    let max_fuel = host.max_fuel;
     let mut store = Store::new(&engine, host);
-    let instance = linker.instantiate(&mut store, &module).map_err(rt)?;
+    store.limiter(|host| host);
+    store.set_fuel(max_fuel).map_err(rt)?;
+    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel))?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
-    // A trap's root cause is the host's message, without the wasm backtrace.
-    func.call(&mut store, &params, &mut results).map_err(|e| format!("runtime: {}", e.root_cause()))?;
+    func.call(&mut store, &params, &mut results).map_err(|e| runtime_error(e, max_fuel))?;
     let result = results[0]
         .i64()
         .ok_or_else(|| "runtime: result is not an i64".to_string())?;
     Ok((result, store.into_data().out))
+}
+
+/// A trap's root cause is the host's message, without the wasm backtrace. A limit the
+/// program hit, or an arithmetic error, also says which function it was in.
+fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
+    let what = match e.downcast_ref::<Trap>() {
+        Some(Trap::OutOfFuel) => format!("program ran out of fuel (limit {max_fuel}; raise it with --max-fuel)"),
+        // from + - * (see $rt.overflow) and from MIN / -1
+        Some(Trap::IntegerOverflow) => "integer overflow".to_string(),
+        Some(Trap::IntegerDivisionByZero) => "division by zero (div(a, b) returns a Result instead)".to_string(),
+        _ => return format!("runtime: {}", e.root_cause()),
+    };
+    // Frames run innermost first; skip the runtime's own helpers (`rt.alloc`, ...).
+    let function = e.downcast_ref::<WasmBacktrace>().and_then(|trace| {
+        trace.frames().iter().filter_map(|frame| frame.func_name()).find(|name| !name.starts_with("rt."))
+    });
+    match function {
+        Some(name) => format!("runtime: in function '{name}': {what}"),
+        None => format!("runtime: {what}"),
+    }
 }
 
 #[allow(dead_code)] // used by tests
@@ -232,7 +254,12 @@ fn check_source(source: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]\n       sentinel fmt <file.sen> [--write | --check]";
+const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]\n                    [--max-fuel <n>] [--max-memory <MiB>] [--max-output <KiB>]\n       sentinel fmt <file.sen> [--write | --check]";
+
+/// A limit flag's value: a whole number up to `max`, so scaling it to bytes can't overflow.
+fn number(value: Option<&String>, max: u64) -> Result<u64, String> {
+    value.and_then(|v| v.parse().ok()).filter(|n| *n <= max).ok_or_else(|| USAGE.to_string())
+}
 
 /// `sentinel run app.sen [flags]`: compile and run `main`, return what it printed.
 /// Keys come only from flags: without one, the host refuses that kind of key.
@@ -252,6 +279,10 @@ fn cli(args: &[String]) -> Result<String, String> {
             "--allow-file" if host.file.is_none() => host.file = Some(flags.next().ok_or(USAGE)?.into()),
             "--allow-clock" => host.clock = true,
             "--allow-random" => host.random = true,
+            "--max-fuel" => host.max_fuel = number(flags.next(), u64::MAX)?,
+            // wasm32 memory can't pass 4 GiB anyway
+            "--max-memory" => host.max_memory = (number(flags.next(), 4096)? as usize) << 20,
+            "--max-output" => host.max_output = (number(flags.next(), 1 << 20)? as usize) << 10,
             _ => return Err(USAGE.to_string()),
         }
     }
@@ -757,7 +788,27 @@ mod tests {
     fn division_by_zero_traps_as_err() {
         let src = "fn quot(a: Int, b: Int) -> Int:\n    return a / b\n";
         let err = compile_and_run(src, "quot", &[1, 0]).unwrap_err();
-        assert!(err.starts_with("runtime: "), "{}", err);
+        assert_eq!(err, "runtime: in function 'quot': division by zero (div(a, b) returns a Result instead)");
+        assert_eq!(compile_and_run(src, "quot", &[i64::MIN, -1]), Err("runtime: in function 'quot': integer overflow".into()));
+        assert_eq!(compile_and_run(src, "quot", &[i64::MIN, 1]), Ok(i64::MIN));
+    }
+
+    #[test]
+    fn overflow_traps_instead_of_wrapping() {
+        let ops = [("add", '+'), ("sub", '-'), ("mul", '*')];
+        let src: String = ops.iter().map(|(name, op)| format!("fn {name}(a: Int, b: Int) -> Int:\n    return a {op} b\n\n")).collect();
+        let overflow = |name: &str| Err(format!("runtime: in function '{name}': integer overflow"));
+        let (max, min) = (i64::MAX, i64::MIN);
+        for (name, a, b) in [("add", max, 1), ("add", min, -1), ("sub", min, 1), ("sub", max, -1), ("sub", 0, min), ("mul", max, 2), ("mul", min, -1), ("mul", -1, min), ("mul", 1 << 32, 1 << 32)] {
+            assert_eq!(compile_and_run(&src, name, &[a, b]), overflow(name), "{name}({a}, {b})");
+        }
+        // The edges themselves are fine.
+        for (name, a, b, want) in [("add", max, 0, max), ("add", min, max, -1), ("sub", min, -1, min + 1), ("sub", -1, max, min), ("mul", min, 1, min), ("mul", -1, max, -max), ("mul", 0, min, 0), ("mul", 1 << 31, 1 << 31, 1 << 62), ("mul", -3, 7, -21)] {
+            assert_eq!(compile_and_run(&src, name, &[a, b]), Ok(want), "{name}({a}, {b})");
+        }
+        // Nested checked operations keep their operands apart.
+        let nested = "fn f(a: Int, b: Int) -> Int:\n    return a + b - a * b + b * b - a - b * a\n";
+        assert_eq!(compile_and_run(nested, "f", &[7, 3]), Ok(-30));
     }
 
     #[test]
@@ -844,6 +895,66 @@ mod tests {
         assert!(cli(&args(&["run", "examples/roll_granted.sen", "--allow-clock", "--allow-random"])).is_ok());
         let out = cli(&args(&["run", "examples/read_allowed_file.sen", "--allow-random", "--allow-file", "examples/notes.txt"])).unwrap();
         assert!(out.starts_with("Sentinel notes:"), "{}", out);
+    }
+
+    #[test]
+    fn limits_stop_runaway_programs() {
+        // Fuel: the flag sets the limit, and the error names the function that was running.
+        let err = cli(&args(&["run", "examples/reject_runaway_fib.sen", "--max-fuel", "1000"])).unwrap_err();
+        assert_eq!(err, "runtime: in function 'fib': program ran out of fuel (limit 1000; raise it with --max-fuel)");
+        assert!(cli(&args(&["run", "examples/hello.sen", "--max-fuel", "1000000"])).is_ok());
+        // Memory: doubling a Text 20 times needs over 1 MiB.
+        let grow = "fn grow(t: Text, n: Int) -> Text:\n    if n == 0:\n        return t\n    return grow(t + t, n - 1)\n\nfn main() -> Int:\n    return len(grow(\"ab\", 20))\n";
+        let small = || {
+            let mut host = Host::default();
+            host.max_memory = 1 << 20;
+            host
+        };
+        assert_eq!(compile_and_run_with(grow, "main", &[], small()), Err("runtime: program ran out of memory (limit 1 MiB; raise it with --max-memory)".into()));
+        assert_eq!(compile_and_run_with(grow, "main", &[], Host::default()), Ok(2 << 20));
+        // Output: 100 lines of 10 bytes is over 1 KiB.
+        let chatty = "fn main() -> Int:\n    for i in range(0, 100):\n        print(\"0123456789\")\n    return 0\n";
+        let mut quiet = Host::default();
+        quiet.max_output = 1 << 10;
+        assert_eq!(compile_and_run_with(chatty, "main", &[], quiet), Err("runtime: program printed more than 1 KiB (raise it with --max-output)".into()));
+        assert_eq!(compile_and_run_output(chatty, "main", &[], Host::default()).unwrap().1.len(), 1100);
+        // Limit values must be whole numbers in range.
+        for bad in [&["--max-fuel", "lots"][..], &["--max-memory", "5000"], &["--max-output", "-1"], &["--max-fuel"]] {
+            let err = cli(&args(&[&["run", "examples/hello.sen"][..], bad].concat())).unwrap_err();
+            assert!(err.starts_with("usage:"), "{bad:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn loops_and_int_calls_free_their_memory() {
+        let tight = || {
+            let mut host = Host::default();
+            host.max_memory = 1 << 20;
+            host
+        };
+        // 100k passes of ~90 bytes each is ~9 MB in all, far past 1 MiB unless each pass is freed.
+        let looped = "fn main() -> Int:\n    for i in range(0, 100000):\n        let t = \"pass \" + \"of a loop that builds Text \" + \"each time\"\n    return 0\n";
+        assert_eq!(compile_and_run_with(looped, "main", &[], tight()), Ok(0));
+        // An Int-returning call frees its Text when it returns: 8000 calls of ~200 bytes, outside any loop.
+        let called = "fn size() -> Int:\n    let t = \"some Text that is dropped as soon as \" + \"this call returns, so a deep recursion that calls it \" + \"at every level does not keep it\"\n    return len(t)\n\nfn walk(n: Int) -> Int:\n    let k = size()\n    if n == 0:\n        return k\n    return walk(n - 1)\n\nfn main() -> Int:\n    return walk(8000)\n";
+        assert_eq!(compile_and_run_with(called, "main", &[], tight()), Ok(121));
+        // A Text that escapes through a result, or that a later pass reads, is never freed early.
+        let kept = "fn word(i: Int) -> Text:\n    let a = \"ab\" + \"cd\"\n    return a + \"ef\"\n\nfn main() -> Int:\n    let first = word(0)\n    for i in range(0, 1000):\n        let w = word(i)\n        if w != first:\n            return 1\n    if first == \"abcdef\":\n        return 0\n    return 2\n";
+        assert_eq!(compile_and_run_with(kept, "main", &[], tight()), Ok(0));
+    }
+
+    #[test]
+    fn only_the_entry_function_is_exported() {
+        // An embedder can't call read_note itself and hand it any File handle it likes.
+        let src = format!("{READ_NOTE}fn peek(n: Int) -> Int:\n    return n + 1\n\nfn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden)) + peek(0)\n");
+        let wat = super::compile(&src, "main").unwrap();
+        let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wat).unwrap();
+        let exports: Vec<&str> = module.exports().map(|e| e.name()).collect();
+        assert_eq!(exports, ["rt.memory", "rt.alloc", "main"]);
+        for inner in ["peek", "read_note"] {
+            assert_eq!(run(&wat, inner, &[0], Host::allowing_file(notes())), Err(format!("runtime: no export named '{inner}'")));
+        }
+        assert!(run(&wat, "main", &[], Host::allowing_file(notes())).is_ok());
     }
 
     #[test]

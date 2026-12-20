@@ -88,7 +88,10 @@ fn must_not_panic(src: &str, what: &str) {
     let result = std::panic::catch_unwind(|| {
         if let Ok(wat) = compile(src, "main") {
             // Wasm that compiles must load: a load error means codegen emitted bad wasm.
-            if let Err(e) = run(&wat, "main", &[], Host::default()) {
+            // Mutants of the runaway-fib example would each burn the default 4 billion fuel.
+            let mut host = Host::default();
+            host.max_fuel = 50_000_000;
+            if let Err(e) = run(&wat, "main", &[], host) {
                 assert!(!e.contains("expected") && !e.contains("type mismatch"), "codegen emitted invalid wasm: {e}");
             }
         } else {
@@ -290,7 +293,10 @@ fn huge_allocations_trap() {
     let wat = compile("fn main() -> Int:\n    return 0\n", "main").unwrap();
     let probe = |body: &str| {
         let module = format!("{}  (func (export \"probe\") (result i64) {body}))\n", wat.trim_end().strip_suffix(')').unwrap());
-        run(&module, "probe", &[], Host::default())
+        // No memory limit below wasm32's own 4 GiB, so the allocator's checks are what stop it.
+        let mut host = Host::default();
+        host.max_memory = 4 << 30;
+        run(&module, "probe", &[], host)
     };
     // -1 is 4 GiB - 1 as an unsigned size: the heap pointer would wrap back below live data.
     let err = probe("i32.const 8 call $rt.alloc drop i32.const -1 call $rt.alloc drop i64.const 0").unwrap_err();

@@ -127,6 +127,13 @@ $ sentinel run examples/read_allowed_file.sen
 error: runtime: this host grants no File access
 ```
 
+Every run is also bounded. `--max-fuel n` caps how many wasm instructions it may run (default 4 billion, a few seconds' worth), `--max-memory MiB` caps its memory (default 128), and `--max-output KiB` caps what it may print (default 1024). A program that passes a limit stops with an error naming it:
+
+```
+$ sentinel run examples/reject_runaway_fib.sen
+error: runtime: in function 'fib': program ran out of fuel (limit 4000000000; raise it with --max-fuel)
+```
+
 ### Showcase: an untrusted plugin
 
 [`examples/plugin_phones_home.sen`](examples/plugin_phones_home.sen) is a plugin that is handed one File key to read its notes, then tries to send them over the network. It never got a Net key, so it never runs:
@@ -198,7 +205,7 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 - Network access (the host refuses every Net key; there is no `--allow-net`)
 - More than one `--allow-file`, or passing arguments to `main`
 - A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `read_or`)
-- Freeing memory (Text and Result values are never freed)
+- Freeing the scratch memory of a call that returns Text, a List, a Result or a record before an enclosing loop pass or Int-returning call ends (those free theirs)
 - A check that `/` can't be given zero (plain `/` still traps; the built-in `div(a, b)` returns a `Result` instead)
 
 ## License

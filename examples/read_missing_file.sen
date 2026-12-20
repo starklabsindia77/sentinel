@@ -5,7 +5,7 @@
 # prints: could not read: file not found
 
 fn show(file: File) -> Int uses File:
-    match read(file):
+    match read(file, "examples/missing.txt"):
         ok(text):
             print(text)
             return len(text)

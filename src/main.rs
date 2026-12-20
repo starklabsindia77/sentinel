@@ -254,15 +254,16 @@ fn check_source(source: &str) -> Result<usize, String> {
     Ok(count)
 }
 
-const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>] [--allow-clock] [--allow-random]\n                    [--max-fuel <n>] [--max-memory <MiB>] [--max-output <KiB>]\n       sentinel fmt <file.sen> [--write | --check]";
+const USAGE: &str = "usage: sentinel run <file.sen> [--allow-file <path>]... [--allow-clock] [--allow-random]\n                    [--max-fuel <n>] [--max-memory <MiB>] [--max-output <KiB>] [-- <arg>...]\n       sentinel fmt <file.sen> [--write | --check]";
 
 /// A limit flag's value: a whole number up to `max`, so scaling it to bytes can't overflow.
 fn number(value: Option<&String>, max: u64) -> Result<u64, String> {
     value.and_then(|v| v.parse().ok()).filter(|n| *n <= max).ok_or_else(|| USAGE.to_string())
 }
 
-/// `sentinel run app.sen [flags]`: compile and run `main`, return what it printed.
-/// Keys come only from flags: without one, the host refuses that kind of key.
+/// `sentinel run app.sen [flags] [-- args]`: compile and run `main`, return what it printed.
+/// Keys come only from flags: without one, the host refuses that kind of key. Values after `--`
+/// reach main as a `List(Text)` and never grant anything.
 fn cli(args: &[String]) -> Result<String, String> {
     if args.first().is_some_and(|c| c == "fmt") {
         return fmt::cli(&args[1..]);
@@ -272,11 +273,16 @@ fn cli(args: &[String]) -> Result<String, String> {
         return Err(USAGE.to_string());
     }
     let mut host = Host::default();
+    let (flags, program_args) = match flags.iter().position(|f| f == "--") {
+        Some(i) => (&flags[..i], &flags[i + 1..]),
+        None => (flags, &[][..]),
+    };
+    host.args = program_args.to_vec();
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         match flag.as_str() {
-            // a second --allow-file is a usage error: a File key covers exactly one file
-            "--allow-file" if host.file.is_none() => host.file = Some(flags.next().ok_or(USAGE)?.into()),
+            // repeatable: a File key covers every allowed file, and every file inside an allowed directory
+            "--allow-file" => host.files.push(flags.next().ok_or(USAGE)?.into()),
             "--allow-clock" => host.clock = true,
             "--allow-random" => host.random = true,
             "--max-fuel" => host.max_fuel = number(flags.next(), u64::MAX)?,
@@ -333,7 +339,7 @@ mod tests {
 
     #[test]
     fn missing_allowed_file_is_an_err_value() {
-        let src = "fn main(warden: Warden) -> Int uses File:\n    match read(file_key(warden)):\n        ok(text):\n            return 1\n        err(e):\n            print(e)\n            return 2\n";
+        let src = "fn main(warden: Warden) -> Int uses File:\n    match read(file_key(warden), \"examples/no_such_file.txt\"):\n        ok(text):\n            return 1\n        err(e):\n            print(e)\n            return 2\n";
         let missing = Host::allowing_file(notes().with_file_name("no_such_file.txt"));
         assert_eq!(compile_and_run_output(src, "main", &[], missing), Ok((2, "file not found\n".to_string())));
     }
@@ -369,8 +375,8 @@ mod tests {
     fn call_read_with(handle: i32) -> Result<i64, String> {
         let wat = format!(
             "(module (import \"sentinel\" \"clock_key\" (func $clock_key (param i32) (result i32)))\n\
-             (import \"sentinel\" \"read\" (func $read (param i32) (result i32)))\n\
-             (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} call $read i64.extend_i32_u))"
+             (import \"sentinel\" \"read\" (func $read (param i32 i32) (result i32)))\n\
+             (func (export \"f\") (result i64) i32.const 0 call $clock_key drop i32.const {handle} i32.const 0 call $read i64.extend_i32_u))"
         );
         run(&wat, "f", &[], Host::allowing_file(notes()).allow_clock())
     }
@@ -391,7 +397,7 @@ mod tests {
     }
 
     // Returns the file's length, or 0 if it can't be read.
-    const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    match read(file):\n        ok(text):\n            return len(text)\n        err(e):\n            return 0\n\n";
+    const READ_NOTE: &str = "fn read_note(file: File) -> Int uses File:\n    match read(file, \"examples/notes.txt\"):\n        ok(text):\n            return len(text)\n        err(e):\n            return 0\n\n";
 
     #[test]
     fn passing_a_held_key_is_allowed() {
@@ -401,7 +407,7 @@ mod tests {
 
     #[test]
     fn key_use_must_be_listed() {
-        assert!(check_source("fn peek(file: File) -> Int:\n    return read(file)\n").is_err());
+        assert!(check_source("fn peek(file: File) -> Int:\n    return read(file, \"examples/notes.txt\")\n").is_err());
     }
 
     #[test]
@@ -412,7 +418,7 @@ mod tests {
 
     #[test]
     fn only_main_gets_warden() {
-        assert!(check_source("fn helper(warden: Warden) -> Int uses File:\n    return read(file_key(warden))\n").is_err());
+        assert!(check_source("fn helper(warden: Warden) -> Int uses File:\n    return read(file_key(warden), \"examples/notes.txt\")\n").is_err());
     }
 
     #[test]
@@ -561,8 +567,8 @@ mod tests {
 
     #[test]
     fn key_rules_apply_inside_branches() {
-        assert!(check_source("fn f(file: File, a: Int) -> Int:\n    if a > 0:\n        return read(file)\n    return 0\n").is_err());
-        assert!(check_source("fn f(file: File, a: Int) -> Result(Text) uses File:\n    if a > 0:\n        return err(\"no\")\n    else:\n        return read(file)\n").is_ok());
+        assert!(check_source("fn f(file: File, a: Int) -> Int:\n    if a > 0:\n        return read(file, \"examples/notes.txt\")\n    return 0\n").is_err());
+        assert!(check_source("fn f(file: File, a: Int) -> Result(Text) uses File:\n    if a > 0:\n        return err(\"no\")\n    else:\n        return read(file, \"examples/notes.txt\")\n").is_ok());
         assert!(check_source("fn f(net: Net) -> Int uses Net:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_ok());
         assert!(check_source("fn f(net: Net) -> Int:\n    if fetch(net) > 0:\n        return 1\n    return 0\n").is_err());
     }
@@ -595,7 +601,7 @@ mod tests {
         assert!(check_source("fn f(t: Text) -> Text:\n    return t - t\n").is_err());
         assert!(check_source("fn f(t: Text) -> Int:\n    let x = print(t)\n    return 0\n").is_err());
         assert!(check_source("fn f(t: Text) -> Int:\n    t\n    return 0\n").is_err());
-        assert!(check_source("fn f(t: Text) -> Int uses File:\n    return read(t)\n").is_err()); // Text is not a key
+        assert!(check_source("fn f(t: Text) -> Int uses File:\n    return read(t, t)\n").is_err()); // Text is not a key
         assert!(check_source("fn f() -> Text:\n    return \"open\n").is_err());
         assert!(check_source("fn f() -> Text:\n    return \"bad \\q\"\n").is_err());
     }
@@ -744,10 +750,10 @@ mod tests {
         let own = "fn max(a: Int, b: Int) -> Int:\n    return 42\n\nfn f(a: Int) -> Int:\n    return max(a, 1)\n";
         assert_eq!(compile_and_run(own, "f", &[3]), Ok(42));
         // The key-using helper is held to the usual rules: callers must list File.
-        let err = check_source("fn f(file: File) -> Text:\n    return read_or(file, \"none\")\n").unwrap_err();
+        let err = check_source("fn f(file: File) -> Text:\n    return read_or(file, \"notes.txt\", \"none\")\n").unwrap_err();
         assert!(err.contains("'read_or' needs the File key"), "{err}");
-        assert!(check_source("fn f(file: File) -> Text uses File:\n    return read_or(file, \"none\")\n").is_ok());
-        assert!(check_source("fn f() -> Text uses File:\n    return read_or(3, \"none\")\n").is_err());
+        assert!(check_source("fn f(file: File) -> Text uses File:\n    return read_or(file, \"notes.txt\", \"none\")\n").is_ok());
+        assert!(check_source("fn f() -> Text uses File:\n    return read_or(3, \"notes.txt\", \"none\")\n").is_err());
     }
 
     #[test]
@@ -841,11 +847,16 @@ mod tests {
             // Checked as formatted, so formatting provably keeps every header passing; CI's fmt --check keeps the files formatted.
             let src = crate::fmt::format(&std::fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| panic!("{file}: {e}"));
             let mut checks = 0;
-            // `# allow-file: notes.txt` lets this example's File key read examples/notes.txt.
-            let allowed = src.lines().find_map(|l| l.strip_prefix("# allow-file: ")).map(|f| dir.join(f));
+            // `# allow-file: notes.txt shelf` lets this example's File key read examples/notes.txt and
+            // anything in examples/shelf. Paths stay relative, as on the command line, so messages are stable.
+            let allowed: Vec<_> = src.lines().filter_map(|l| l.strip_prefix("# allow-file: ")).flat_map(str::split_whitespace).map(|f| std::path::Path::new("examples").join(f)).collect();
+            // `# args: a b` are the values after `--`.
+            let program_args: Vec<String> = src.lines().filter_map(|l| l.strip_prefix("# args: ")).flat_map(str::split_whitespace).map(String::from).collect();
             // `# allow-clock` / `# allow-random` grant those keys, like the CLI flags.
             let host = || {
-                let mut h = allowed.clone().map_or_else(Host::default, Host::allowing_file);
+                let mut h = Host::default();
+                h.files = allowed.clone();
+                h.args = program_args.clone();
                 h.clock = src.lines().any(|l| l == "# allow-clock");
                 h.random = src.lines().any(|l| l == "# allow-random");
                 h
@@ -895,6 +906,22 @@ mod tests {
         assert!(cli(&args(&["run", "examples/roll_granted.sen", "--allow-clock", "--allow-random"])).is_ok());
         let out = cli(&args(&["run", "examples/read_allowed_file.sen", "--allow-random", "--allow-file", "examples/notes.txt"])).unwrap();
         assert!(out.starts_with("Sentinel notes:"), "{}", out);
+    }
+
+    #[test]
+    fn cli_allows_several_files_and_passes_args() {
+        let two = ["run", "examples/read_two_files.sen", "--allow-file", "examples/notes.txt", "--allow-file", "examples/shelf/a.txt"];
+        let out = cli(&args(&two)).unwrap();
+        assert!(out.starts_with("Sentinel notes:") && out.contains("first book"), "{out}");
+        // with only one of them allowed, the other read is a handled err naming what is covered
+        let out = cli(&args(&two[..4])).unwrap();
+        assert!(out.contains("could not read: path 'examples/shelf/a.txt' is not covered by this File key, which covers only: examples/notes.txt"), "{out}");
+        // values after `--` reach main, flags may still come first, and they grant nothing
+        let out = cli(&args(&["run", "examples/main_args.sen", "--max-fuel", "1000000", "--", "--allow-file", "x"])).unwrap();
+        assert_eq!(out, "hello, --allow-file\nhello, x\n");
+        assert_eq!(cli(&args(&["run", "examples/main_args.sen"])).unwrap(), "");
+        // old main(warden) programs ignore any values
+        assert_eq!(cli(&args(&["run", "examples/hello.sen", "--", "a"])), cli(&args(&["run", "examples/hello.sen"])));
     }
 
     #[test]
@@ -962,9 +989,12 @@ mod tests {
         assert!(cli(&args(&[])).unwrap_err().starts_with("usage:"));
         assert!(cli(&args(&["run", "a.sen", "--allow-net", "x"])).unwrap_err().starts_with("usage:"));
         assert!(cli(&args(&["run", "a.sen", "--allow-file"])).unwrap_err().starts_with("usage:"));
-        let two = ["run", "a.sen", "--allow-file", "x", "--allow-file", "y"];
-        assert!(cli(&args(&two)).unwrap_err().starts_with("usage:"), "a File key covers one file");
         assert!(cli(&args(&["run", "examples/no_such.sen"])).unwrap_err().starts_with("cannot read"));
+        // main may take only what the host fills in; the old read(file) says what to write instead.
+        let err = check_source("fn main(warden: Warden, n: Int) -> Int:\n    return n\n").unwrap_err();
+        assert!(err.contains("main's parameters can only be 'warden: Warden' and 'args: List(Text)'"), "{err}");
+        let err = check_source("fn main(warden: Warden) -> Int uses File:\n    let r = read(file_key(warden))\n    return 0\n").unwrap_err();
+        assert!(err.contains("write read(file, \"path/to/file\")"), "{err}");
         let err = cli(&args(&["run", "examples/plugin_phones_home.sen", "--allow-file", "examples/notes.txt"])).unwrap_err();
         assert!(err.contains("needs the Net key"), "{}", err);
     }

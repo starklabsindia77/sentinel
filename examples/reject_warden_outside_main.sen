@@ -2,4 +2,4 @@
 # reject: Warden
 
 fn helper(warden: Warden) -> Int uses File:
-    return read(file_key(warden))
+    return read(file_key(warden), "examples/notes.txt")

@@ -1,0 +1,21 @@
+# An allowed directory covers every file inside it, after the path is resolved to its real path.
+# `..` that stays inside is fine; `..` that leaves it is refused (see read_path_not_covered.sen).
+# allow-file: shelf
+# expect: main() = 2
+# prints: first book
+# prints:
+# prints: second book
+# prints:
+
+fn show(file: File, path: Text) -> Int uses File:
+    match read(file, path):
+        ok(text):
+            print(text)
+            return 1
+        err(e):
+            print("could not read: " + e)
+            return 0
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    return show(file, "examples/shelf/a.txt") + show(file, "examples/shelf/../shelf/b.txt")

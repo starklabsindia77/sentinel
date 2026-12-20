@@ -2,7 +2,7 @@
 # reject: this host grants no File access
 
 fn main(warden: Warden) -> Int uses File:
-    match read(file_key(warden)):
+    match read(file_key(warden), "examples/notes.txt"):
         ok(text):
             return len(text)
         err(e):

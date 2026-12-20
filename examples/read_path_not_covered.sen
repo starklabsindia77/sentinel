@@ -1,0 +1,14 @@
+# A File key opens only the paths the host allowed. Any other path, however it is spelled,
+# gives an err the program handles; the message names the path and what the key covers.
+# allow-file: shelf
+# expect: main() = 0
+# prints: err: path 'examples/shelf/../notes.txt' is not covered by this File key, which covers only: examples/shelf (the host allows more with --allow-file)
+
+fn main(warden: Warden) -> Int uses File:
+    match read(file_key(warden), "examples/shelf/../notes.txt"):
+        ok(text):
+            print("read it: " + text)
+            return 1
+        err(e):
+            print("err: " + e)
+            return 0

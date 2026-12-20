@@ -1,0 +1,21 @@
+# --allow-file can be given more than once; the one File key covers every allowed path.
+# Run it with `sentinel run examples/read_two_files.sen --allow-file examples/notes.txt --allow-file examples/shelf/a.txt`.
+# allow-file: notes.txt shelf/a.txt
+# expect: main() = 2
+# prints: Sentinel notes: a file the example host lets a File key read.
+# prints:
+# prints: first book
+# prints:
+
+fn show(file: File, path: Text) -> Int uses File:
+    match read(file, path):
+        ok(text):
+            print(text)
+            return 1
+        err(e):
+            print("could not read: " + e)
+            return 0
+
+fn main(warden: Warden) -> Int uses File:
+    let file = file_key(warden)
+    return show(file, "examples/notes.txt") + show(file, "examples/shelf/a.txt")

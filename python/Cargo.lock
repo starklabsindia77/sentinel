@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "getrandom",
  "wasmtime",
@@ -968,7 +968,7 @@ dependencies = [
 
 [[package]]
 name = "sentinel-python"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pyo3",
  "sentinel",

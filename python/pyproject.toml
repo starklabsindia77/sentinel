@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "sentinel-lang"
-version = "0.1.0"
+version = "0.2.0"
 description = "Run AI-written or untrusted code safely inside your Python app, with only the permissions you grant"
 readme = "README.md"
 requires-python = ">=3.9"

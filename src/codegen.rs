@@ -94,23 +94,6 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $v
     i64.store offset=4
     local.get $l)
-  ;; an index outside 0..len (negative ones too, as unsigned) traps, so a list never reads past its items
-  (func $rt.list_at (param $l i32) (param $i i64) (result i64)
-    local.get $i
-    local.get $l
-    i32.load
-    i64.extend_i32_u
-    i64.ge_u
-    if
-      unreachable
-    end
-    local.get $l
-    local.get $i
-    i32.wrap_i64
-    i32.const 8
-    i32.mul
-    i32.add
-    i64.load offset=4)
   ;; div(a, b): err for a zero divisor and for MIN / -1, the two cases where i64.div_s traps
   (func $rt.div (param $a i64) (param $b i64) (param $zero i32) (param $overflow i32) (result i32)
     local.get $b
@@ -142,42 +125,35 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     i64.div_s
     call $rt.cell)
   ;; + - * stop the program on overflow instead of wrapping. The trap is wasm's own integer-overflow
-  ;; trap (MIN / -1), which the runner reports as "integer overflow".
-  (func $rt.overflow
+  ;; trap (MIN / -1), which the runner reports as "integer overflow". `$at` is the Text naming the
+  ;; function that overflowed: it goes in `$rt.where` just before the trap, so the runner can name
+  ;; the function even when Cranelift inlined it and its frame is gone from the backtrace.
+  (func $rt.overflow (param $at i32)
+    local.get $at
+    global.set $rt.where
     i64.const -9223372036854775808
     i64.const -1
     i64.div_s
     drop)
-  ;; a * b overflowed unless a is 0 or the wrapped product divided by a gives b back (MIN * -1 can't be divided back, so it is checked first)
-  (func $rt.mul (param $a i64) (param $b i64) (result i64) (local $r i64)
-    local.get $a
+  ;; a / b, naming the function (see $rt.overflow) when it is about to trap on a zero divisor or MIN / -1
+  (func $rt.quot (param $a i64) (param $b i64) (param $at i32) (result i64)
+    local.get $b
+    i64.eqz
+    local.get $b
     i64.const -1
     i64.eq
-    local.get $b
+    local.get $a
     i64.const -9223372036854775808
     i64.eq
     i32.and
+    i32.or
     if
-      call $rt.overflow
+      local.get $at
+      global.set $rt.where
     end
     local.get $a
     local.get $b
-    i64.mul
-    local.set $r
-    local.get $a
-    i64.eqz
-    i32.eqz
-    if
-      local.get $r
-      local.get $a
-      i64.div_s
-      local.get $b
-      i64.ne
-      if
-        call $rt.overflow
-      end
-    end
-    local.get $r)
+    i64.div_s)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -268,6 +244,23 @@ struct Cx<'a> {
     /// The `for` loops around the code being emitted, innermost last: each one's counter name
     /// (its labels and locals are named after it) and whether it resets the heap after a pass.
     loops: Vec<(String, bool)>,
+    /// This function's name, and where it was laid out as a Text once a trap needed it.
+    name: &'a str,
+    at: Option<usize>,
+    /// What is known about this function's Int values (see `Facts`).
+    facts: Facts,
+    /// Loop counters that are always a valid index into a list: (counter, list), see `safe_index`.
+    bounded: Vec<(String, String)>,
+}
+
+/// The address of the Text naming this function, for `$rt.where` (see `$rt.overflow`).
+fn at(cx: &mut Cx) -> usize {
+    *cx.at.get_or_insert_with(|| {
+        let place = cx.data.len();
+        cx.data.extend_from_slice(&(cx.name.len() as u32).to_le_bytes());
+        cx.data.extend_from_slice(cx.name.as_bytes());
+        place
+    })
 }
 
 /// Whether a loop body assigns a pointer value (Text, List, Result or record) to a name declared
@@ -310,9 +303,202 @@ fn assigns_outward(body: &[Stmt], cx: &Cx) -> bool {
     assigned.iter().any(|name| !inside.contains(name) && !matches!(cx.locals[*name].as_str(), "Int" | "Bool"))
 }
 
+/// Whether evaluating `expr` can leave memory taken from the heap (see `$rt.alloc`). A call to a
+/// function that `frees` gives back all it took before it returns, so it takes nothing.
+fn allocates(expr: &Expr, cx: &Cx) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
+        Expr::List(_) => true,
+        Expr::Binary { op, left, right } => (*op == '+' && expr_wasm_type(left, cx) == "i32") || allocates(left, cx) || allocates(right, cx),
+        Expr::Compare { left, right, .. } | Expr::Index { list: left, index: right } => allocates(left, cx) || allocates(right, cx),
+        Expr::Field { value, .. } => allocates(value, cx),
+        Expr::Call { name, args } => {
+            let takes = match cx.functions.iter().find(|f| &f.name == name) {
+                Some(f) => !frees(f),
+                // the host copies what `read` returns into fresh memory; records, Results and
+                // div's Result are new cells; len and the other imports take nothing
+                None => !matches!(name.as_str(), "len" | "fetch" | "now" | "roll" | "file_key" | "net_key" | "clock_key" | "random_key" | "print"),
+            };
+            takes || args.iter().any(|arg| allocates(arg, cx))
+        }
+    }
+}
+
+/// Whether running `stmts` can leave memory taken from the heap.
+fn block_allocates(stmts: &[Stmt], cx: &Cx) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } | StmtKind::Return(value) | StmtKind::Expr(value) => allocates(value, cx),
+        StmtKind::If { cond, then_body, else_body } => allocates(cond, cx) || block_allocates(then_body, cx) || block_allocates(else_body, cx),
+        StmtKind::Match { value, ok_body, err_body, .. } => allocates(value, cx) || block_allocates(ok_body, cx) || block_allocates(err_body, cx),
+        StmtKind::For { start, end, body, .. } => allocates(start, cx) || allocates(end, cx) || block_allocates(body, cx),
+        StmtKind::Break => false,
+    })
+}
+
 /// A function frees its memory on return unless its result could point into that memory.
 fn frees(function: &Function) -> bool {
     function.return_type.as_deref().is_none_or(|ty| matches!(ty, "Int" | "Bool" | "File" | "Net" | "Clock" | "Random"))
+}
+
+/// What the compiler can prove about a function's Int values, so it can leave out checks that
+/// can never fail (see `fits` and `safe_index`). Strictly conservative: a name is only known if it
+/// is never assigned, so its `let` (or its `for` range) is the only value it ever has.
+#[derive(Default)]
+struct Facts {
+    /// Bounds every value of a name lies in: never-assigned Int `let`s, and loop counters.
+    ranges: HashMap<String, (i128, i128)>,
+    /// The length of every never-assigned `let` of a list literal.
+    lens: HashMap<String, i128>,
+    /// Every name given a fact so far.
+    seen: HashSet<String>,
+}
+
+const FULL: (i128, i128) = (i64::MIN as i128, i64::MAX as i128);
+
+/// Every name a statement list assigns to, nested blocks included.
+fn assigned<'a>(stmts: &'a [Stmt], names: &mut HashSet<&'a str>) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::Assign { name, .. } => {
+                names.insert(name);
+            }
+            StmtKind::If { then_body: a, else_body: b, .. } | StmtKind::Match { ok_body: a, err_body: b, .. } => {
+                assigned(a, names);
+                assigned(b, names);
+            }
+            StmtKind::For { body, .. } => assigned(body, names),
+            StmtKind::Let { .. } | StmtKind::Return(_) | StmtKind::Expr(_) | StmtKind::Break => {}
+        }
+    }
+}
+
+fn facts(function: &Function) -> Facts {
+    fn walk(stmts: &[Stmt], changed: &HashSet<&str>, facts: &mut Facts) {
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Let { name, value, .. } if !changed.contains(name.as_str()) => {
+                    let len = if let Expr::List(items) = value { Some(items.len() as i128) } else { None };
+                    know(facts, name, range(value, facts), len);
+                }
+                StmtKind::If { then_body: a, else_body: b, .. } | StmtKind::Match { ok_body: a, err_body: b, .. } => {
+                    walk(a, changed, facts);
+                    walk(b, changed, facts);
+                }
+                // Both bounds are read once, at entry, and the counter is never assigned (the type
+                // checker says so; checked again here), so every pass has start <= counter < end.
+                StmtKind::For { var, start, end, body } => {
+                    if !changed.contains(var.as_str()) {
+                        know(facts, var, (range(start, facts).0, range(end, facts).1 - 1), None);
+                    }
+                    walk(body, changed, facts);
+                }
+                _ => {}
+            }
+        }
+    }
+    // Names are unique in a function (the type checker says so); one declared twice anyway
+    // would have two values, so it is taken to be unknown from then on.
+    fn know(facts: &mut Facts, name: &str, range: (i128, i128), len: Option<i128>) {
+        let again = !facts.seen.insert(name.to_string());
+        facts.ranges.insert(name.to_string(), if again { FULL } else { range });
+        match len {
+            Some(len) if !again => facts.lens.insert(name.to_string(), len),
+            _ => facts.lens.remove(name),
+        };
+    }
+    let mut changed = HashSet::new();
+    assigned(&function.body, &mut changed);
+    let mut facts = Facts::default();
+    walk(&function.body, &changed, &mut facts);
+    facts
+}
+
+/// Bounds the value of an Int expression lies in whenever it is computed (checked arithmetic
+/// traps instead of leaving i64, so a checked result is within i64 too).
+fn range(expr: &Expr, facts: &Facts) -> (i128, i128) {
+    let (lo, hi) = exact_range(expr, facts);
+    (lo.clamp(FULL.0, FULL.1), hi.clamp(FULL.0, FULL.1))
+}
+
+/// Like `range`, but for `+ - * /` the bounds of the exact mathematical result, which may lie
+/// outside i64: when they don't, that operation can never overflow.
+fn exact_range(expr: &Expr, facts: &Facts) -> (i128, i128) {
+    match expr {
+        Expr::Int(n) => (*n as i128, *n as i128),
+        Expr::Var(name) => facts.ranges.get(name).copied().unwrap_or(FULL),
+        // a length is an i32 load, zero-extended
+        Expr::Call { name, .. } if name == "len" => (0, u32::MAX as i128),
+        Expr::Binary { op, left, right } => {
+            if let Some(m) = remainder(expr) {
+                // a - a / m * m has a's sign and lies strictly between -m and m
+                let (lo, hi) = range(left, facts);
+                return (if lo >= 0 { 0 } else { -(m - 1) }, if hi <= 0 { 0 } else { (m - 1).min(hi) });
+            }
+            let ((a, b), (c, d)) = (range(left, facts), range(right, facts));
+            let corners = |f: fn(i128, i128) -> i128| {
+                let all = [f(a, c), f(a, d), f(b, c), f(b, d)];
+                (*all.iter().min().unwrap(), *all.iter().max().unwrap())
+            };
+            match op {
+                '+' => (a + c, b + d),
+                '-' => (a - d, b - c),
+                '*' => corners(|x, y| x * y),
+                // truncating division by a positive divisor: the extremes are at the corners
+                '/' if c >= 1 => corners(|x, y| x / y),
+                _ => FULL,
+            }
+        }
+        _ => FULL,
+    }
+}
+
+/// `a - a / m * m` (the remainder, as Sentinel has no `%`) for one name `a` and a constant
+/// `m >= 1`: returns m. Neither its `*` nor its `-` can overflow, whatever `a` is.
+fn remainder(expr: &Expr) -> Option<i128> {
+    let Expr::Binary { op: '-', left, right } = expr else { return None };
+    let Expr::Binary { op: '*', left: quot, right: m } = &**right else { return None };
+    let Expr::Binary { op: '/', left: a, right: m2 } = &**quot else { return None };
+    match (&**left, &**a, &**m, &**m2) {
+        (Expr::Var(x), Expr::Var(y), Expr::Int(m), Expr::Int(m2)) if x == y && m == m2 && *m >= 1 => Some(*m as i128),
+        _ => None,
+    }
+}
+
+/// Whether checked `+ - *` in `expr` can be emitted unchecked: its exact result always fits.
+fn fits(expr: &Expr, facts: &Facts) -> bool {
+    let (lo, hi) = exact_range(expr, facts);
+    FULL.0 <= lo && hi <= FULL.1
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set this to compile with every check kept, to compare against the analysis.
+    pub static KEEP_CHECKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether to keep even the checks `Facts` proves can't fail (only ever true in tests).
+fn keep_checks() -> bool {
+    #[cfg(test)]
+    return KEEP_CHECKS.with(|keep| keep.get());
+    #[cfg(not(test))]
+    false
+}
+
+/// Whether `list[index]` is always in bounds, so it needs no check: the index is the counter of an
+/// enclosing `for i in range(start, len(list))` whose start is at least 0 and whose body never
+/// assigns `list`, or it provably lies within a never-assigned list literal.
+fn safe_index(list: &Expr, index: &Expr, cx: &Cx) -> bool {
+    let Expr::Var(list) = list else { return false };
+    if keep_checks() {
+        return false;
+    }
+    if let Expr::Var(i) = index
+        && cx.bounded.iter().any(|(counter, bound)| counter == i && bound == list)
+    {
+        return true;
+    }
+    let (lo, hi) = range(index, &cx.facts);
+    cx.facts.lens.get(list).is_some_and(|&len| lo >= 0 && hi < len)
 }
 
 #[cfg(test)]
@@ -336,11 +522,15 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
         let export = function.name == entry;
-        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function), loops: Vec::new() })?);
+        // A function that frees saves the heap mark on entry and writes it back on return,
+        // unless nothing in it can take memory, so there is nothing to give back.
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: false, loops: Vec::new(), name: &function.name, at: None, facts: facts(function), bounded: Vec::new() })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
     module.push_str(&format!("  (global $rt.heap (mut i32) (i32.const {}))\n", data.len()));
+    // -1, or the Text naming the function a trap is about to stop (set only right before one).
+    module.push_str("  (global $rt.where (export \"rt.where\") (mut i32) (i32.const -1))\n");
     // Fresh memory is all zeros, so data that is only zeros (like the std's "" literals) needs no
     // segment; a segment also costs fuel when the module is instantiated, before `main` runs.
     if data.iter().any(|&b| b != 0) {
@@ -354,6 +544,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
 }
 
 fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<String, String> {
+    cx.frees = frees(function) && block_allocates(&function.body, cx);
     let mut params = String::new();
     let mut locals = String::new();
     let mut body = String::new();
@@ -379,8 +570,8 @@ fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<Strin
         None => String::new(),
     };
 
-    // Scratch for checked + and - (inlined, since they are the hottest operations): see `CHECKED`.
-    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64)");
+    // Scratch for the checks emitted inline (see `CHECKED_ADD` and `CHECKED_INDEX`).
+    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64) (local $rt.l i32)");
     if cx.frees {
         locals.push_str(" (local $rt.mark i32)");
         body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
@@ -419,11 +610,23 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     }
 }
 
-/// Checked `a + b` and `a - b`, with both operands on the stack: overflow happened when the
-/// result's sign differs from both operands' (add) or from a's while a and b differ in sign (sub).
+/// Checked `a + b`, `a - b` and `a * b`, with both operands on the stack, each one test and no call
+/// on the path that doesn't overflow. Add and sub overflowed when the result's sign differs from
+/// both operands' (add) or from a's while a and b differ in sign (sub). Mul takes the full 128-bit
+/// product (wide-arithmetic `i64.mul_wide_s`, which Cranelift lowers to `mul` and `smulh` on arm64):
+/// it fits in 64 bits exactly when the high half is the low half's sign spread over 64 bits.
 const CHECKED_ADD: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.add\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.r\n    local.get $rt.b\n    i64.xor\n    i64.and";
 const CHECKED_SUB: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.sub\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.a\n    local.get $rt.b\n    i64.xor\n    i64.and";
-const CHECKED_END: &str = "\n    i64.const 0\n    i64.lt_s\n    if\n    call $rt.overflow\n    end\n    local.get $rt.r";
+const CHECKED_MUL: &str = "i64.mul_wide_s\n    local.set $rt.b\n    local.tee $rt.r\n    i64.const 63\n    i64.shr_s\n    local.get $rt.b\n    i64.ne\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r";
+
+fn checked_end(at: usize) -> String {
+    format!("\n    i64.const 0\n    i64.lt_s\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r")
+}
+
+/// `list[index]` with the list and the index on the stack: an index outside 0..len (negative ones
+/// too, as unsigned) traps, so a read never lands next to the list. Then the item at 4 + 8 * index.
+const CHECKED_INDEX: &str = "local.set $rt.a\n    local.tee $rt.l\n    i32.load\n    i64.extend_i32_u\n    local.get $rt.a\n    i64.le_u\n    if\n    unreachable\n    end\n    local.get $rt.l\n    local.get $rt.a\n    ";
+const INDEX: &str = "i32.wrap_i64\n    i32.const 3\n    i32.shl\n    i32.add\n    i64.load offset=4\n    ";
 
 const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
@@ -484,19 +687,42 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 // counter, so the pass count is fixed at entry. `i < end` before `+ 1` means no overflow.
                 let end_local = format!("{var}.end");
                 let mark = format!("{var}.mark");
+                // A pass's values die with it, unless one was assigned outward (a `return` inside
+                // the pass leaves before the reset, and a `break` resets before it leaves); a body
+                // that can't take memory has nothing to give back.
+                let resets = !assigns_outward(body, cx) && block_allocates(body, cx);
                 locals.push_str(&format!(" (local ${var} i64) (local ${end_local} i64) (local ${mark} i32)"));
                 emit_expr(start, cx, out)?;
                 out.push_str(&format!("local.set ${var}\n    "));
                 emit_expr(end, cx, out)?;
+                out.push_str(&format!("local.set ${end_local}\n    "));
+                if resets {
+                    out.push_str(&format!("global.get $rt.heap\n    local.set ${mark}\n    "));
+                }
                 out.push_str(&format!(
-                    "local.set ${end_local}\n    global.get $rt.heap\n    local.set ${mark}\n    block ${var}.exit\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
+                    "block ${var}.exit\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
                 ));
-                let resets = !assigns_outward(body, cx);
                 cx.loops.push((var.clone(), resets));
+                // `for i in range(start, len(xs))`: start >= 0 and i < len(xs) on every pass, as long
+                // as the body never makes xs another list (lists themselves never change length).
+                let mut changed = HashSet::new();
+                assigned(body, &mut changed);
+                let bound = match end {
+                    Expr::Call { name, args } if name == "len" => match args.as_slice() {
+                        [Expr::Var(list)] if !changed.contains(list.as_str()) => Some(list.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let bounded = bound.filter(|_| range(start, &cx.facts).0 >= 0 && cx.facts.ranges.contains_key(var));
+                if let Some(list) = &bounded {
+                    cx.bounded.push((var.clone(), list.clone()));
+                }
                 emit_block(body, cx, locals, out)?;
+                if bounded.is_some() {
+                    cx.bounded.pop();
+                }
                 cx.loops.pop();
-                // A pass's values die with it, unless one was assigned outward (a `return` inside
-                // the pass leaves before this point, and a `break` resets before it leaves).
                 if resets {
                     out.push_str(&format!("local.get ${mark}\n    global.set $rt.heap\n    "));
                 }
@@ -633,9 +859,14 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             out.push_str(&format!("{ty}.load offset={offset}\n    "));
         }
         Expr::Index { list, index } => {
+            let safe = safe_index(list, index, cx);
             emit_expr(list, cx, out)?;
             emit_expr(index, cx, out)?;
-            out.push_str("call $rt.list_at\n    ");
+            // read directly when the index is proven in bounds
+            if !safe {
+                out.push_str(CHECKED_INDEX);
+            }
+            out.push_str(INDEX);
             if item_wasm_type(list, cx) == "i32" {
                 out.push_str("i32.wrap_i64\n    ");
             }
@@ -660,21 +891,29 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
         }
         Expr::Binary { op, left, right } => {
             let text = expr_wasm_type(left, cx) == "i32";
+            // An Int operation whose exact result provably fits in i64 can't overflow (see `Facts`).
+            let safe = !text && !keep_checks() && fits(expr, &cx.facts);
+            let divisor = range(right, &cx.facts);
             emit_expr(left, cx, out)?;
             emit_expr(right, cx, out)?;
             let instr = match *op {
                 '+' if text => "call $rt.text_join",
+                '+' if safe => "i64.add",
+                '-' if safe => "i64.sub",
+                '*' if safe => "i64.mul",
                 // dev-only (bench builds): plain wrapping arithmetic, to measure what the checks cost
                 '+' | '-' | '*' if crate::bench("SENTINEL_BENCH_NO_OVERFLOW").is_some() => match *op {
                     '+' => "i64.add",
                     '-' => "i64.sub",
                     _ => "i64.mul",
                 },
-                '+' => &format!("{CHECKED_ADD}{CHECKED_END}"),
-                '-' => &format!("{CHECKED_SUB}{CHECKED_END}"),
-                '*' => "call $rt.mul",
+                '+' => &format!("{CHECKED_ADD}{}", checked_end(at(cx))),
+                '-' => &format!("{CHECKED_SUB}{}", checked_end(at(cx))),
+                '*' => &CHECKED_MUL.replace("{at}", &at(cx).to_string()),
+                // a divisor that is never 0 or -1 can never trap
+                '/' if !keep_checks() && (divisor.0 >= 1 || divisor.1 <= -2) => "i64.div_s",
                 // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form
-                '/' => "i64.div_s",
+                '/' => &format!("i32.const {}\n    call $rt.quot", at(cx)),
                 other => return Err(format!("no instruction for operator '{}'", other)),
             };
             out.push_str(instr);

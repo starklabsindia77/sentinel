@@ -192,6 +192,8 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
     let mut config = Config::new();
     config.consume_fuel(fuel);
+    // Checked `*` uses `i64.mul_wide_s` (see CHECKED_MUL in codegen); on by default, stated here.
+    config.wasm_wide_arithmetic(true);
     if let Some(level) = bench("SENTINEL_BENCH_OPT") {
         config.cranelift_opt_level(match level.as_str() {
             "none" => OptLevel::None,
@@ -199,6 +201,8 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
             _ => OptLevel::Speed,
         });
     }
+    // Cranelift inlining stays off: with the checks inline (codegen) it no longer speeds up loops
+    // and slows fib, while it costs compile time, recursion depth and the function a fuel error names.
     if bench("SENTINEL_BENCH_INLINE").is_some() {
         config.compiler_inlining(wasmtime::Inlining::Yes);
     }
@@ -227,18 +231,21 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     if fuel {
         store.set_fuel(max_fuel).map_err(rt)?;
     }
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel))?;
+    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel, None))?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
     let instantiated = started.elapsed();
-    func.call(&mut store, &params, &mut results).map_err(|e| runtime_error(e, max_fuel))?;
+    if let Err(e) = func.call(&mut store, &params, &mut results) {
+        return Err(runtime_error(e, max_fuel, trapped_in(&instance, &mut store)));
+    }
     if bench("SENTINEL_BENCH_TIMES").is_some() {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
         let total = started.elapsed();
-        eprintln!("wasmtime-compile {:.2} ms, instantiate {:.2} ms, run {:.2} ms", ms(compiled), ms(instantiated - compiled), ms(total - instantiated));
+        let used = if fuel { max_fuel - store.get_fuel().unwrap_or(0) } else { 0 };
+        eprintln!("wasmtime-compile {:.2} ms, instantiate {:.2} ms, run {:.2} ms, fuel {}", ms(compiled), ms(instantiated - compiled), ms(total - instantiated), used);
     }
     let result = results[0]
         .i64()
@@ -246,9 +253,20 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     Ok((result, store.into_data().out))
 }
 
+/// The function an arithmetic trap stopped, from the Text the module put in `rt.where` right
+/// before trapping (see `$rt.overflow` in codegen), or None if it set none (it starts at -1).
+fn trapped_in(instance: &wasmtime::Instance, store: &mut Store<Host>) -> Option<String> {
+    let at = instance.get_global(&mut *store, "rt.where")?.get(&mut *store).i32()? as u32 as usize;
+    let data = instance.get_memory(&mut *store, "rt.memory")?.data(&*store);
+    let len = u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize;
+    let name = data.get(at + 4..at + 4 + len)?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
 /// A trap's root cause is the host's message, without the wasm backtrace. A limit the
-/// program hit, or an arithmetic error, also says which function it was in.
-fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
+/// program hit, or an arithmetic error, also says which function it was in: `named` when the
+/// module recorded it, else the innermost frame of the backtrace.
+fn runtime_error(e: wasmtime::Error, max_fuel: u64, named: Option<String>) -> String {
     let what = match e.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) => format!("program ran out of fuel (limit {max_fuel}; raise it with --max-fuel)"),
         // from + - * (see $rt.overflow) and from MIN / -1
@@ -257,8 +275,9 @@ fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
         _ => return format!("runtime: {}", e.root_cause()),
     };
     // Frames run innermost first; skip the runtime's own helpers (`rt.alloc`, ...).
-    let function = e.downcast_ref::<WasmBacktrace>().and_then(|trace| {
-        trace.frames().iter().filter_map(|frame| frame.func_name()).find(|name| !name.starts_with("rt."))
+    let function = named.or_else(|| {
+        let trace = e.downcast_ref::<WasmBacktrace>()?;
+        trace.frames().iter().filter_map(|frame| frame.func_name()).find(|name| !name.starts_with("rt.")).map(String::from)
     });
     match function {
         Some(name) => format!("runtime: in function '{name}': {what}"),
@@ -859,9 +878,128 @@ mod tests {
         for (name, a, b, want) in [("add", max, 0, max), ("add", min, max, -1), ("sub", min, -1, min + 1), ("sub", -1, max, min), ("mul", min, 1, min), ("mul", -1, max, -max), ("mul", 0, min, 0), ("mul", 1 << 31, 1 << 31, 1 << 62), ("mul", -3, 7, -21)] {
             assert_eq!(compile_and_run(&src, name, &[a, b]), Ok(want), "{name}({a}, {b})");
         }
+        // `*` at the edges of the 128-bit product's high half: MIN, MAX, -1, 0, 2^31, 2^32, sqrt(MAX).
+        let s = 3037000499; // the largest n with n * n <= MAX
+        for (a, b) in [(max, max), (min, min), (min, 2), (2, min), (max, -2), (-max, 2), (1 << 32, 1 << 31), (-(1 << 32), -(1 << 31)), (s + 1, s + 1), (-(s + 1), s + 1), (1 << 62, 2), (-(1 << 62), -2), (1 << 61, 4), (u32::MAX as i64, u32::MAX as i64)] {
+            assert_eq!(compile_and_run(&src, "mul", &[a, b]), overflow("mul"), "mul({a}, {b})");
+        }
+        for (a, b, want) in [(min, 0, 0), (min, 1, min), (1, min, min), (max, -1, -max), (-1, -1, 1), (0, 0, 0), (-1, 0, 0), (s, s, s * s), (-s, s, -s * s), (s, s + 1, s * (s + 1)), (-(1 << 32), 1 << 31, min), (1 << 31, -(1 << 32), min), (-(1 << 62), 2, min), (1 << 62, -2, min), ((1 << 31) - 1, (1 << 31) - 1, ((1 << 31) - 1) * ((1 << 31) - 1)), (-(1 << 61), 4, min), (max / 2, 2, max - 1)] {
+            assert_eq!(compile_and_run(&src, "mul", &[a, b]), Ok(want), "mul({a}, {b})");
+        }
+        // The error names the function that trapped, not its caller (from rt.where, so this holds
+        // even if Cranelift inlines the callee: SENTINEL_BENCH_INLINE).
+        let inlined = "fn double(n: Int) -> Int:\n    return n * 2\n\nfn half(n: Int, d: Int) -> Int:\n    return n / d\n\nfn f(a: Int, d: Int) -> Int:\n    return half(a, d) + double(a)\n";
+        assert_eq!(compile_and_run(inlined, "f", &[max, 1]), overflow("double"));
+        assert_eq!(compile_and_run(inlined, "f", &[min, -1]), overflow("half"));
+        assert_eq!(compile_and_run(inlined, "f", &[1, 0]), Err("runtime: in function 'half': division by zero (div(a, b) returns a Result instead)".into()));
+        assert_eq!(compile_and_run(inlined, "f", &[5, 2]), Ok(12));
         // Nested checked operations keep their operands apart.
         let nested = "fn f(a: Int, b: Int) -> Int:\n    return a + b - a * b + b * b - a - b * a\n";
         assert_eq!(compile_and_run(nested, "f", &[7, 3]), Ok(-30));
+    }
+
+    /// How many overflow checks and list bounds checks the compiled `name` still holds.
+    fn checks_in(src: &str, name: &str) -> (usize, usize) {
+        let wat = super::compile(src, name).unwrap();
+        let start = wat.find(&format!("(func ${name} ")).unwrap();
+        let body = &wat[start..];
+        let body = &body[..body[1..].find("\n  (func ").map_or(body.len(), |end| end + 1)];
+        (body.matches("call $rt.overflow").count(), body.matches("i64.le_u\n    if\n    unreachable").count())
+    }
+
+    #[test]
+    fn checks_the_compiler_proves_safe_are_dropped_and_no_others() {
+        // A counter's range comes from its bounds: i * i and i + 7 fit, the running total may not.
+        let squares = "fn f() -> Int:\n    let t = 0\n    for i in range(0, 100):\n        let sq = i * i\n        let k = sq + 7\n        t = t + k\n    return t\n";
+        assert_eq!(checks_in(squares, "f"), (1, 0));
+        assert_eq!(compile_and_run(squares, "f", &[]), Ok(328350 + 700));
+        // At the very edge: 3037000499^2 fits in i64 and 3037000500^2 does not.
+        let edge = |lo: i64, hi: i64| format!("fn f() -> Int:\n    let t = 0\n    for i in range({lo}, {hi}):\n        t = i * i\n    return t\n");
+        let s: i64 = 3037000499;
+        assert_eq!(checks_in(&edge(s - 1, s + 1), "f"), (0, 0));
+        assert_eq!(compile_and_run(&edge(s - 1, s + 1), "f", &[]), Ok(s * s));
+        assert_eq!(checks_in(&edge(s, s + 2), "f"), (1, 0));
+        assert_eq!(compile_and_run(&edge(s, s + 2), "f", &[]), Err("runtime: in function 'f': integer overflow".into()));
+        // The same near MAX: i + 1 fits only while i < MAX.
+        let top = |hi: &str| format!("fn f() -> Int:\n    let t = 0\n    for i in range(9223372036854775805, {hi}):\n        t = i + 1\n    return t\n");
+        assert_eq!(checks_in(&top("9223372036854775807"), "f"), (0, 0));
+        assert_eq!(compile_and_run(&top("9223372036854775807"), "f", &[]), Ok(i64::MAX));
+        // A bound that is assigned anywhere in the function tells nothing, so the check stays.
+        let moved = format!("fn f() -> Int:\n    let n = {}\n    let t = 0\n    for i in range({}, n):\n        n = 0\n        t = i * i\n    return t\n", s + 1, s);
+        assert_eq!(checks_in(&moved, "f"), (1, 0));
+        let moved = moved.replace("    let n = 3037000500\n", "    let n = 3037000501\n");
+        assert_eq!(compile_and_run(&moved, "f", &[]), Err("runtime: in function 'f': integer overflow".into()));
+        // A parameter is unknown, so is anything built from it.
+        assert_eq!(checks_in("fn f(a: Int) -> Int:\n    let b = a + 1\n    return b * 2\n", "f"), (2, 0));
+        // The counter can't be assigned at all, so its range can't be broken that way.
+        assert!(check_source("fn f() -> Int:\n    for i in range(0, 3):\n        i = 9223372036854775807\n    return 0\n").is_err());
+
+        // a - a / m * m (a remainder) can never overflow, whatever a is; near misses keep their checks.
+        let rem = "fn f(a: Int) -> Int:\n    return a - a / 7 * 7\n";
+        assert_eq!(checks_in(rem, "f"), (0, 0));
+        for a in [i64::MIN, i64::MIN + 1, -8, -7, -1, 0, 1, 6, 7, i64::MAX - 1, i64::MAX] {
+            assert_eq!(compile_and_run(rem, "f", &[a]), Ok(a % 7), "{a}");
+        }
+        for near in ["a - a / 7 * 8", "a - a / 8 * 7", "a + a / 7 * 7", "a - a / 7 * 7 * 1"] {
+            assert!(checks_in(&format!("fn f(a: Int) -> Int:\n    return {near}\n"), "f").0 > 0, "{near}");
+        }
+        assert_eq!(compile_and_run("fn f(a: Int) -> Int:\n    return a - a / 7 * 8\n", "f", &[i64::MIN]), Err("runtime: in function 'f': integer overflow".into()));
+
+        // xs[i] for i in range(0, len(xs)) is always in bounds while xs stays the same list.
+        let list = |start: &str, end: &str, body: &str| format!("fn numbers() -> List(Int):\n    return [5, 6, 7]\n\nfn f() -> Int:\n    let xs = numbers()\n    let ys = [1]\n    let t = 0\n    for i in range({start}, {end}):\n{body}        t = t + xs[i]\n    return t\n");
+        assert_eq!(checks_in(&list("0", "len(xs)", ""), "f"), (1, 0));
+        assert_eq!(compile_and_run(&list("0", "len(xs)", ""), "f", &[]), Ok(18));
+        assert_eq!(checks_in(&list("1", "len(xs)", ""), "f"), (1, 0));
+        // Kept: the list reassigned in the loop, a bound past the end, a start below 0, another list.
+        for (start, end, body) in [("0", "len(xs)", "        xs = ys\n"), ("0", "len(xs) + 1", ""), ("0 - 1", "len(xs)", ""), ("0", "len(ys)", ""), ("0", "3", "")] {
+            assert_eq!(checks_in(&list(start, end, body), "f").1, 1, "range({start}, {end}) with {body:?}");
+        }
+        for (start, end, body) in [("0", "len(xs)", "        xs = ys\n"), ("0", "len(xs) + 1", ""), ("0 - 1", "len(xs)", "")] {
+            let err = compile_and_run(&list(start, end, body), "f", &[]).unwrap_err();
+            assert!(err.contains("unreachable"), "range({start}, {end}) with {body:?}: {err}");
+        }
+        // Reassigned in a nested loop counts too; xs[i + 1] is not the counter.
+        let nested = list("0", "len(xs)", "        for j in range(0, 1):\n            xs = ys\n");
+        assert_eq!(checks_in(&nested, "f").1, 1);
+        assert!(compile_and_run(&nested, "f", &[]).unwrap_err().contains("unreachable"));
+        let next = list("0", "len(xs)", "").replace("xs[i]", "xs[i + 1]");
+        assert_eq!(checks_in(&next, "f").1, 1);
+        assert!(compile_and_run(&next, "f", &[]).unwrap_err().contains("unreachable"));
+        // An index proven to lie inside a list literal that is never reassigned.
+        let words = "fn f(n: Int) -> Int:\n    let ws = [10, 20, 30, 40, 50]\n    let t = 0\n    for k in range(0, n):\n        t = t + ws[k - k / 5 * 5]\n    return t\n";
+        assert_eq!(checks_in(words, "f"), (1, 0));
+        assert_eq!(compile_and_run(words, "f", &[7]), Ok(150 + 30));
+        // ... but not one that may be negative, nor one into a list that gets reassigned.
+        assert_eq!(checks_in(&words.replace("ws[k - k / 5 * 5]", "ws[n - n / 5 * 5]"), "f").1, 1);
+        assert!(compile_and_run(&words.replace("ws[k - k / 5 * 5]", "ws[n - n / 5 * 5]").replace("range(0, n)", "range(0, 1)"), "f", &[-3]).unwrap_err().contains("unreachable"));
+        assert_eq!(checks_in(&words.replace("        t = t", "        ws = [1]\n        t = t"), "f").1, 1);
+    }
+
+    #[test]
+    fn code_that_takes_no_memory_skips_the_heap_mark() {
+        let heap = |src: &str, name: &str| {
+            let wat = super::compile(src, name).unwrap();
+            let start = wat.find(&format!("(func ${name} ")).unwrap();
+            let body = &wat[start..];
+            body[..body[1..].find("\n  (func ").map_or(body.len(), |end| end + 1)].matches("$rt.heap").count()
+        };
+        // Int-only code, and calls to functions that free what they take, never touch the mark.
+        let fib = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n";
+        assert_eq!(heap(fib, "fib"), 0);
+        let counted = "fn size(t: Text) -> Int:\n    return len(t + t)\n\nfn f() -> Int:\n    let total = 0\n    for i in range(0, 10):\n        for j in range(0, 10):\n            total = total + size(\"ab\")\n    return total\n";
+        assert_eq!(heap(counted, "f"), 0);
+        assert_eq!(compile_and_run(counted, "f", &[]), Ok(400));
+        // `size` takes memory for its join, so it still saves and restores the mark.
+        assert!(heap(counted, "size") > 0);
+        // A loop that builds Text resets the mark after every pass, and a call returning Text takes memory.
+        let built = "fn f() -> Int:\n    for i in range(0, 10):\n        let t = \"a\" + \"b\"\n    return 0\n";
+        assert!(heap(built, "f") > 0);
+        let word = "fn word() -> Text:\n    return \"ab\"\n\nfn f() -> Int:\n    for i in range(0, 10):\n        let t = word()\n    return 0\n";
+        assert!(heap(word, "f") > 0);
+        // So do loops that make a list, a record, a Result, or call read.
+        for take in ["let xs = [i]", "let r = div(i, 2)", "let r = ok(i)"] {
+            assert!(heap(&format!("fn f() -> Int:\n    for i in range(0, 10):\n        {take}\n    return 0\n"), "f") > 0, "{take}");
+        }
     }
 
     #[test]
@@ -973,9 +1111,11 @@ mod tests {
 
     #[test]
     fn limits_stop_runaway_programs() {
-        // Fuel: the flag sets the limit, and the error names the function that was running.
-        let err = cli(&args(&["run", "examples/reject_runaway_fib.sen", "--max-fuel", "1000"])).unwrap_err();
-        assert_eq!(err, "runtime: in function 'fib': program ran out of fuel (limit 1000; raise it with --max-fuel)");
+        // Fuel: the flag sets the limit, and the error names the function that was running. (Wasmtime
+        // charges 16385 fuel to copy a module's data in, before any function runs, and every module
+        // that has a check holds data: the function names that rt.where points at.)
+        let err = cli(&args(&["run", "examples/reject_runaway_fib.sen", "--max-fuel", "100000"])).unwrap_err();
+        assert_eq!(err, "runtime: in function 'fib': program ran out of fuel (limit 100000; raise it with --max-fuel)");
         assert!(cli(&args(&["run", "examples/hello.sen", "--max-fuel", "1000000"])).is_ok());
         // Memory: doubling a Text 20 times needs over 1 MiB.
         let grow = "fn grow(t: Text, n: Int) -> Text:\n    if n == 0:\n        return t\n    return grow(t + t, n - 1)\n\nfn main() -> Int:\n    return len(grow(\"ab\", 20))\n";
@@ -1024,7 +1164,7 @@ mod tests {
         let wat = super::compile(&src, "main").unwrap();
         let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wat).unwrap();
         let exports: Vec<&str> = module.exports().map(|e| e.name()).collect();
-        assert_eq!(exports, ["rt.memory", "rt.alloc", "main"]);
+        assert_eq!(exports, ["rt.memory", "rt.where", "rt.alloc", "main"]);
         for inner in ["peek", "read_note"] {
             assert_eq!(run(&wat, inner, &[0], Host::allowing_file(notes())), Err(format!("runtime: no export named '{inner}'")));
         }

@@ -411,3 +411,109 @@ fn file_key_paths_cannot_escape() {
     assert!(read(&t("secret.txt")).contains("is not covered by this File key, which covers only: "));
     std::fs::remove_dir_all(&tmp).unwrap();
 }
+
+/// Random programs built to trick the analysis that drops overflow and bounds checks (see `Facts`
+/// in codegen): counters near the edges of i64, loop bounds and lists reassigned inside the loop,
+/// remainders, and indexes just past the end. Each one must behave exactly the same, value or
+/// error, whether the checks the analysis proved safe are dropped or all kept.
+#[test]
+fn dropped_checks_never_change_behaviour() {
+    const LITERALS: &[&str] = &["0", "1", "2", "7", "4294967296", "2147483648", "3037000499", "3037000500", "9223372036854775807", "0 - 9223372036854775807 - 1", "0 - 1", "0 - 3037000500"];
+    const BOUNDS: &[(&str, &str)] = &[
+        ("0", "5"), ("0", "len(xs)"), ("1", "len(ys)"), ("0", "len(xs) + 1"), ("0 - 1", "len(xs)"), ("0", "n"), ("a", "b"),
+        ("3037000498", "3037000501"), ("9223372036854775804", "9223372036854775807"), ("0 - 9223372036854775807 - 1", "0 - 9223372036854775805"),
+    ];
+    // `counter` is the innermost loop's counter, the index most likely to have its check dropped.
+    struct Gen<'a> { rng: &'a mut Rng, names: Vec<String>, counter: String, next: usize }
+    impl Gen<'_> {
+        fn pick<'b>(&mut self, items: &[&'b str]) -> &'b str { items[self.rng.below(items.len())] }
+        fn atom(&mut self) -> String {
+            match self.rng.below(5) {
+                0 => self.pick(LITERALS).to_string(),
+                1 => self.pick(&["len(xs)", "len(ys)"]).to_string(),
+                _ => self.names[self.rng.below(self.names.len())].clone(),
+            }
+        }
+        fn expr(&mut self, depth: usize) -> String {
+            if depth == 0 { return self.atom(); }
+            match self.rng.below(7) {
+                0 => self.atom(),
+                // a remainder, or a near miss of one: another name, another constant
+                1 => {
+                    let x = self.names[self.rng.below(self.names.len())].clone();
+                    let y = if self.rng.below(4) == 0 { self.names[self.rng.below(self.names.len())].clone() } else { x.clone() };
+                    let m = self.pick(&["1", "5", "7", "1000003"]);
+                    let m2 = if self.rng.below(4) == 0 { self.pick(&["0", "2", "5", "8"]) } else { m };
+                    format!("{x} - {y} / {m} * {m2}")
+                }
+                2 => format!("{}[{}]", self.pick(&["xs", "ys"]), self.expr(depth - 1)),
+                _ => format!("{} {} {}", self.expr(depth - 1), self.pick(&["+", "-", "*", "/"]), self.expr(depth - 1)),
+            }
+        }
+        fn body(&mut self, indent: usize, depth: usize, out: &mut String) {
+            let pad = " ".repeat(indent);
+            for _ in 0..1 + self.rng.below(4) {
+                match self.rng.below(9) {
+                    0 | 1 => { let e = self.expr(2); out.push_str(&format!("{pad}t = t + {e}\n")); }
+                    2 => { let e = self.expr(2); let v = format!("v{}", self.next); self.next += 1; out.push_str(&format!("{pad}let {v} = {e}\n")); self.names.push(v); }
+                    3 => { let e = self.expr(1); out.push_str(&format!("{pad}n = {e}\n")); }
+                    4 => out.push_str(&format!("{pad}{}\n", self.pick(&["xs = ys", "ys = xs", "xs = [8, 6, 7]", "ys = [5]"]))),
+                    5 => { let (l, r) = (self.expr(1), self.expr(1)); out.push_str(&format!("{pad}if {l} > {r}:\n{pad}    break\n")); }
+                    6 if depth > 0 => {
+                        let (lo, hi) = BOUNDS[self.rng.below(BOUNDS.len())];
+                        let j = format!("j{}", self.next); self.next += 1;
+                        out.push_str(&format!("{pad}for {j} in range({lo}, {hi}):\n"));
+                        let outside = self.names.clone();
+                        self.names.push(j.clone());
+                        let around = std::mem::replace(&mut self.counter, j);
+                        self.body(indent + 4, depth - 1, out);
+                        self.counter = around;
+                        self.names = outside;
+                    }
+                    _ => {
+                        let list = self.pick(&["xs", "ys"]);
+                        let i = if self.rng.below(2) == 0 { self.counter.clone() } else { self.names[self.rng.below(self.names.len())].clone() };
+                        out.push_str(&format!("{pad}t = t + {list}[{i}]\n"));
+                    }
+                }
+            }
+        }
+    }
+    let args: &[[i64; 2]] = &[[0, 3], [i64::MIN, i64::MAX], [3037000500, -3037000500]];
+    let mut rng = Rng(0x5e17_1e1_c0de);
+    let (mut differed, mut programs, mut compared, mut trapped) = (0, 0, 0, 0);
+    for case in 0..120 {
+        let mut g = Gen { rng: &mut rng, names: vec!["a".into(), "b".into(), "n".into(), "t".into(), "i".into()], counter: "i".into(), next: 0 };
+        let (lo, hi) = BOUNDS[g.rng.below(BOUNDS.len())];
+        let n = g.pick(&["a", "b", "len(xs)", "3", "3037000500", "9223372036854775807"]);
+        let mut src = format!("fn f(a: Int, b: Int) -> Int:\n    let xs = [3, 1, 4, 1, 5]\n    let ys = [9, 2]\n    let n = {n}\n    let t = 0\n    for i in range({lo}, {hi}):\n");
+        g.body(8, 1, &mut src);
+        src.push_str("    return t\n");
+        let build = |keep: bool| {
+            crate::codegen::KEEP_CHECKS.with(|k| k.set(keep));
+            let wat = compile(&src, "f");
+            crate::codegen::KEEP_CHECKS.with(|k| k.set(false));
+            wat
+        };
+        let (Ok(fast), Ok(kept)) = (build(false), build(true)) else { continue };
+        programs += 1;
+        differed += (fast != kept) as usize;
+        for &[a, b] in args {
+            let go = |wat: &str| {
+                let mut host = Host::default();
+                host.max_fuel = 200_000;
+                run(wat, "f", &[a, b], host)
+            };
+            let (x, y) = (go(&fast), go(&kept));
+            // Fewer checks burn less fuel, so only a run that finished in both builds is compared.
+            if [&x, &y].iter().any(|r| r.as_ref().is_err_and(|e| e.contains("ran out of fuel"))) {
+                continue;
+            }
+            assert_eq!(x, y, "case {case}, f({a}, {b}) differs once checks are dropped:\n{src}");
+            compared += 1;
+            trapped += x.as_ref().is_err_and(|e| e.contains("integer overflow") || e.contains("unreachable")) as usize;
+        }
+    }
+    // The generator must reach the analysis often enough for this test to mean something.
+    assert!(programs > 100 && differed > 60 && compared > 250 && trapped > 50 && compared - trapped > 50, "{programs} programs compiled, {differed} dropped a check, {compared} runs compared, {trapped} trapped");
+}

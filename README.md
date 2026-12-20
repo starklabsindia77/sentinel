@@ -198,13 +198,13 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 
 | Program | C (`cc -O2`) | Sentinel | JavaScript (Node 25) | Python 3.9 |
 |---|---|---|---|---|
-| fib(35) | 0.016 s | 0.063 s (4.0×) | 0.053 s (3.3×) | 1.28 s (81×) |
-| loop, 100M passes | 0.056 s | 0.972 s (17×) | 1.80 s (32×) | 10.5 s (187×) |
-| primes below 2M | 0.136 s | 0.859 s (6.3×) | 0.217 s (1.6×) | 11.7 s (86×) |
-| text building | 0.113 s | 0.218 s (1.9×) | 0.075 s (0.7×) | 0.94 s (8.3×) |
-| list sum | 0.113 s | 0.306 s (2.7×) | 0.070 s (0.6×) | 8.55 s (76×) |
+| fib(35) | 0.015 s | 0.072 s (4.7×) | 0.059 s (3.8×) | 1.27 s (83×) |
+| loop, 100M passes | 0.054 s | 0.137 s (2.5×) | 1.78 s (33×) | 10.2 s (188×) |
+| primes below 2M | 0.131 s | 0.148 s (1.1×) | 0.213 s (1.6×) | 11.6 s (88×) |
+| text building | 0.111 s | 0.189 s (1.7×) | 0.074 s (0.7×) | 0.92 s (8.3×) |
+| list sum | 0.112 s | 0.157 s (1.4×) | 0.066 s (0.6×) | 8.05 s (72×) |
 
-Sentinel's start-up is about 4 ms; that includes compiling the program and its standard library. Its work time includes fuel and the overflow checks. Most of the gap comes from the overflow check on `*`, which is a call that also divides, and from runtime helpers that are not inlined. With checks and fuel off, the same Wasm runs `primes` and `list` at 0.8–1.1× C. [bench/RESULTS.md](bench/RESULTS.md) has every variant measured, what the compiler emits, and the planned fixes, none of which drops a check.
+Sentinel's start-up is about 4 ms; that includes compiling the program and its standard library. Its work time includes fuel and every overflow and bounds check that can fail. The compiler emits the checks inline and drops only those it proves can't fail (see [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). What remains is mostly fuel, the checks at each call in `fib` (which also makes twice as many calls as C, since clang turns one of its recursive calls into a loop), and the Text runtime. [bench/RESULTS.md](bench/RESULTS.md) has every variant measured, each speed-up step before and after, and what is left.
 
 ## Layout
 

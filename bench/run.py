@@ -14,7 +14,7 @@ import os, shutil, statistics, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.join(here, "..")
 BENCHMARKS = ["fib", "loop", "primes", "text", "list"]
-# The default step budget (4e9) is about 0.2 s of a tight loop; a bigger budget costs nothing extra.
+# The default step budget (4e9) is 0.1–0.4 s of these programs; a bigger budget costs nothing extra.
 FUEL = ["--max-fuel", "1000000000000"]
 
 args = sys.argv[1:]
@@ -66,7 +66,7 @@ def optimized(name, switches):
     if not os.path.exists(wasm):
         subprocess.run(sen(dev, name), check=True, capture_output=True, env=dev_env(DUMP=wat, **switches))
         # default trap semantics (no --traps-never-happen), so overflow and bounds traps survive
-        subprocess.run([wasm_opt, "-O3", "--enable-bulk-memory", wat, "-o", wasm], check=True)
+        subprocess.run([wasm_opt, "-O3", "--enable-bulk-memory", "--enable-multivalue", "--enable-wide-arithmetic", wat, "-o", wasm], check=True)
     return wasm
 
 def dev_row(label, **switches):
@@ -84,7 +84,6 @@ if variants_on:
         dev_row("  (e) Cranelift opt none", OPT="none"),
         dev_row("  (e) Cranelift opt speed_and_size", OPT="size"),
         dev_row("  (e) Cranelift inlining on", INLINE="1"),
-        dev_row("  (g) inlining, no checks, no fuel", INLINE="1", NO_OVERFLOW="1", NO_FUEL="1"),
     ]
     if wasm_opt:
         rows += [opt_row("  (d) wasm-opt -O3"), opt_row("  (g) wasm-opt, no checks, no fuel", NO_OVERFLOW="1", NO_FUEL="1")]

@@ -215,6 +215,7 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 | `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
 | `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
 | `bench/` | Speed comparison with JavaScript and Python (`python3 bench/run.py`) |
+| `evals/` | AI-writes-Sentinel eval: can a model write correct Sentinel from the docs alone? ([evals/README.md](evals/README.md)) |
 
 ## Not built yet
 

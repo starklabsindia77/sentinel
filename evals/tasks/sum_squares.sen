@@ -1,0 +1,12 @@
+# prompt: Return 1*1 + 2*2 + ... + n*n, using a loop. For n of 0 or less, return 0.
+# signature: fn sum_squares(n: Int) -> Int
+# expect: sum_squares(3) = 14
+# expect: sum_squares(10) = 385
+# expect: sum_squares(0) = 0
+# expect: sum_squares(0 - 4) = 0
+
+fn sum_squares(n: Int) -> Int:
+    let total = 0
+    for i in range(1, n + 1):
+        total = total + i * i
+    return total

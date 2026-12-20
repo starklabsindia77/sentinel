@@ -1,0 +1,14 @@
+# prompt: `main` gets the command-line words in `args`. Print "hello, " followed by each word, one per
+# prompt: line, in order. Then print "done". Ask for no more access than the task needs.
+# signature: fn main(warden: Warden, args: List(Text)) -> Int
+# uses: main
+# args: Ada Grace
+# prints: hello, Ada
+# prints: hello, Grace
+# prints: done
+
+fn main(warden: Warden, args: List(Text)) -> Int:
+    for i in range(0, len(args)):
+        print("hello, " + args[i])
+    print("done")
+    return len(args)

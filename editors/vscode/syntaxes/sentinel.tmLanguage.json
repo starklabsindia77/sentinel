@@ -35,7 +35,7 @@
     "keyword": {
       "patterns": [
         { "match": "\\b(if|else|match|for|in|break|return)\\b", "name": "keyword.control.sentinel" },
-        { "match": "\\b(fn|let|uses)\\b", "name": "keyword.other.sentinel" },
+        { "match": "\\b(export|fn|let|uses)\\b", "name": "keyword.other.sentinel" },
         { "match": "\\b(ok|err)\\b(?=\\s*\\()", "name": "support.function.result.sentinel" }
       ]
     },

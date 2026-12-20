@@ -1,0 +1,20 @@
+[package]
+name = "sentinel-python"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Python bindings for Sentinel (the sentinel-lang package)"
+publish = false
+
+[lib]
+name = "sentinel_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3: one wheel per platform for every CPython from 3.9 up
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
+# the compiler and host, so every check lives in one place
+sentinel = { path = ".." }
+
+# Its own workspace: the root `cargo test` and release builds stay as they are.
+[workspace]

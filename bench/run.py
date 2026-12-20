@@ -3,7 +3,7 @@
 Run from the repo root:  python3 bench/run.py [benchmark ...] [--runs N] [--no-variants]
 It builds what it needs: `cargo build --release` (the shipped binary) and, for the variants, a
 second binary with `--features bench` in target/bench. Only that build reads the SENTINEL_BENCH_*
-variables (see `bench` in src/main.rs); the shipped binary ignores them. The wasm-opt rows need
+variables (see `bench` in src/lib.rs); the shipped binary ignores them. The wasm-opt rows need
 Binaryen's `wasm-opt` on PATH (`brew install binaryen`), a build-time tool only.
 
 Each program runs once untimed, then N times (default 5); the median is shown. "work" = total minus the median

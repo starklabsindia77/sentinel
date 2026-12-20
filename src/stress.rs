@@ -667,3 +667,68 @@ fn loops_from_recursion_never_change_behaviour() {
     }
     assert!(transformed > 40 && compared > 1500 && trapped > 100, "{transformed} functions became loops, {compared} runs compared, {trapped} trapped");
 }
+
+/// What a host (the Python package) can reach through `Program`: only main and `export fn`s,
+/// never an inner function or the runtime's own exports, and never a key it made up. Every
+/// export's key parameter is filled by the host's own grant for that call.
+#[test]
+fn exports_reach_no_inner_function_and_smuggle_no_key() {
+    use crate::{CallError, Program, Value};
+    let plugin = "fn inner(file: File) -> Int uses File:\n    return 7\n\n\
+                  export fn size(file: File, path: Text) -> Int uses File:\n    match read(file, path):\n        ok(text):\n            return len(text)\n        err(e):\n            return 0 - 1\n\n\
+                  export fn when(clock: Clock) -> Int uses Clock:\n    return now(clock)\n\n\
+                  export fn call_home(net: Net) -> Int uses Net:\n    return fetch(net)\n\n\
+                  export fn twice(n: Int) -> Int:\n    return n + n\n";
+    let program = Program::compile(plugin).unwrap();
+    let refused = |name: &str, args: &[Value]| match program.call(name, Host::default(), args) {
+        Err(CallError::Refused(e)) => e,
+        other => panic!("calling {name:?} should be refused, got {other:?}"),
+    };
+    // Unexported functions, the runtime's exports and std functions can't be called by name.
+    for name in ["inner", "rt.alloc", "rt.memory", "rt.where", "rt.cell", "", "main", "TWICE", "twice ", "abs"] {
+        assert!(refused(name, &[]).contains("is not exported"), "{name:?}");
+    }
+    // A key is never an argument: a value where the key would go is one argument too many.
+    assert!(refused("size", &[Value::Int(1), Value::Text("examples/notes.txt".into())]).contains("keys are not arguments"));
+    assert!(refused("when", &[Value::Int(0)]).contains("takes 0 argument"));
+    // Values of the wrong type never reach the program.
+    assert!(refused("twice", &[Value::Text("1".into())]).contains("expected Int, got Text"));
+    assert!(refused("twice", &[Value::Bool(true)]).contains("expected Int, got Bool"));
+    assert!(refused("size", &[Value::List(vec![])]).contains("expected Text, got a List"));
+    // A key the host does not grant stops the call, as `file_key(warden)` would; Net never is.
+    let runtime = |name: &str, host: Host, args: &[Value]| match program.call(name, host, args) {
+        Err(CallError::Runtime(e)) => e,
+        other => panic!("{name} should stop at runtime, got {other:?}"),
+    };
+    assert_eq!(runtime("size", Host::default(), &[Value::Text("examples/notes.txt".into())]), "runtime: this host grants no File access");
+    assert_eq!(runtime("when", Host::default(), &[]), "runtime: this host grants no Clock access");
+    assert_eq!(runtime("call_home", Host::default().allow_clock().allow_random().allow_file("examples"), &[]), "runtime: this host grants no Net access");
+    // A granted File key still covers only the host's paths.
+    let read = |path: &str| program.call("size", Host::allowing_file("examples/notes.txt"), &[Value::Text(path.into())]).unwrap().value;
+    assert!(matches!(read("examples/notes.txt"), Some(Value::Int(n)) if n > 0));
+    for outside in ["src/lib.rs", "examples/../src/lib.rs", "/etc/passwd", "examples/read_allowed_file.sen"] {
+        assert_eq!(read(outside), Some(Value::Int(-1)), "{outside}");
+    }
+    // Nothing carries over between calls: each gets a fresh store, key table and memory.
+    assert!(matches!(program.call("when", Host::default().allow_clock(), &[]).unwrap().value, Some(Value::Int(t)) if t > 0));
+    assert_eq!(runtime("when", Host::default(), &[]), "runtime: this host grants no Clock access");
+    // The type checker keeps the Warden and keys out of what an export takes and gives back.
+    let rejected = [
+        ("only main gets one", "export fn grab(warden: Warden) -> Int uses File:\n    return 1\n"),
+        ("an export can return only", "export fn leak(file: File) -> File uses File:\n    return file\n"),
+        ("an export can return only", "export fn maybe(n: Int) -> Result(Int):\n    return ok(n)\n"),
+        ("an export's parameters can be", "export fn take(r: Result(Int)) -> Int:\n    return 1\n"),
+        ("not 'File'", "export fn keys(files: List(File)) -> Int:\n    return 1\n"),
+        ("only a function can be exported", "export record Box:\n    n: Int\n\nfn main() -> Int:\n    return 1\n"),
+        ("nothing to call", "fn helper() -> Int:\n    return 1\n"),
+    ];
+    for (why, src) in rejected {
+        let err = Program::compile(src).err().unwrap_or_else(|| panic!("should be rejected:\n{src}"));
+        assert!(err.message.contains(why), "{:?} does not mention {why:?}", err.message);
+    }
+    // The wasm module itself exports nothing else either.
+    let wat = compile(plugin, "twice").unwrap();
+    for name in ["inner", "size", "when", "call_home", "twice"] {
+        assert_eq!(wat.contains(&format!("(export \"{name}\")")), name != "inner", "{name}");
+    }
+}

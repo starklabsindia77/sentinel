@@ -14,3 +14,25 @@ jobs:
       - run: cargo test
       - name: Examples are formatted
         run: for f in examples/*.sen; do cargo run -q -- fmt "$f" --check || exit 1; done
+
+  # The sentinel-lang Python package: build the wheel, install it, run its tests. Nothing is published.
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: python
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Build the wheel
+        working-directory: python
+        run: |
+          python -m pip install maturin pytest
+          maturin build --out dist
+          python -m pip install dist/*.whl
+      - name: Tests
+        working-directory: python
+        run: python -m pytest -q

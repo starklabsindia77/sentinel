@@ -11,6 +11,10 @@ use wasmtime::{Caller, Error, Linker, ResourceLimiter};
 pub const DEFAULT_FUEL: u64 = 20_000_000_000;
 pub const DEFAULT_MEMORY: usize = 128 << 20;
 pub const DEFAULT_OUTPUT: usize = 1 << 20;
+/// The largest limits a host may set, in the units the flags take, so scaling to bytes can't overflow.
+/// wasm32 memory can't pass 4 GiB anyway.
+pub const MAX_MEMORY_MIB: u64 = 4096;
+pub const MAX_OUTPUT_KIB: u64 = 1 << 20;
 
 /// What the host is willing to grant. Everything is refused by default; Network access is never granted yet.
 pub struct Host {
@@ -122,7 +126,7 @@ impl Host {
     }
 
     /// Called once before running: resolve the allowed paths and issue main's Warden.
-    pub fn start(&mut self) {
+    pub(crate) fn start(&mut self) {
         self.keys = vec![Key::Warden];
         // An allowed path whose parent is missing keeps its raw form, which no real path ever equals.
         self.roots = self.files.iter().map(|f| {
@@ -168,8 +172,36 @@ impl Host {
         if self.get(warden) != Some(&Key::Warden) {
             return Err(Error::msg(format!("handle {} is not a Warden", warden)));
         }
+        self.grant(key)
+    }
+
+    /// A new handle for `key`, if this host grants that kind at all. The one place that decides,
+    /// both for `file_key(warden)` and friends and for an export's key parameters.
+    fn grant(&mut self, key: Key) -> Result<i32, Error> {
+        let refused = match key {
+            Key::File => self.files.is_empty(),
+            Key::Clock => !self.clock,
+            Key::Random => !self.random,
+            Key::Warden => true,
+        };
+        if refused {
+            return Err(Error::msg(format!("this host grants no {:?} access", key)));
+        }
         self.keys.push(key);
         Ok((self.keys.len() - 1) as i32)
+    }
+
+    /// The handle an `export fn` parameter of key type `ty` gets for one call: the host issues it
+    /// itself, so a caller can never pass a handle in. Net is never granted yet.
+    pub(crate) fn grant_for_export(&mut self, ty: &str) -> Result<i32, String> {
+        let key = match ty {
+            "File" => Key::File,
+            "Clock" => Key::Clock,
+            "Random" => Key::Random,
+            "Net" => return Err("this host grants no Net access".to_string()),
+            other => return Err(format!("'{other}' is not a key the host can grant")),
+        };
+        self.grant(key).map_err(|e| e.to_string())
     }
 
     fn check(&self, handle: i32, want: Key, kind: &str) -> Result<(), Error> {
@@ -247,24 +279,15 @@ pub const IMPORTS: &str = "sentinel";
 
 pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     linker.func_wrap(IMPORTS, "file_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
-        if c.data().files.is_empty() {
-            return Err(Error::msg("this host grants no File access"));
-        }
         c.data_mut().issue(warden, Key::File)
     })?;
     linker.func_wrap(IMPORTS, "net_key", |_: Caller<'_, Host>, _: i32| -> Result<i32, Error> {
         Err(Error::msg("this host grants no Net access"))
     })?;
     linker.func_wrap(IMPORTS, "clock_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
-        if !c.data().clock {
-            return Err(Error::msg("this host grants no Clock access"));
-        }
         c.data_mut().issue(warden, Key::Clock)
     })?;
     linker.func_wrap(IMPORTS, "random_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
-        if !c.data().random {
-            return Err(Error::msg("this host grants no Random access"));
-        }
         c.data_mut().issue(warden, Key::Random)
     })?;
 

@@ -4,6 +4,8 @@ use crate::Token;
 pub struct Function {
     pub line: usize,
     pub name: String,
+    /// Written `export fn`: a host may call it (main is always callable; see codegen).
+    pub exported: bool,
     pub params: Vec<Param>,
     pub return_type: Option<String>,
     pub uses: Vec<String>,
@@ -176,7 +178,7 @@ impl Parser {
 
         let body = self.parse_block()?;
 
-        Ok(Function { line, name, params, return_type, uses, body })
+        Ok(Function { line, name, exported: false, params, return_type, uses, body })
     }
 
     fn skip_newlines(&mut self) {
@@ -197,7 +199,15 @@ impl Parser {
                 records.push(self.parse_record().map_err(|e| format!("line {}: {}", self.line(), e))?);
                 continue;
             }
-            let function = self.parse_function().map_err(|e| format!("line {}: {}", self.line(), e))?;
+            let exported = self.peek() == Some(&Token::Keyword("export".to_string()));
+            if exported {
+                self.pos += 1;
+                if self.peek() != Some(&Token::Keyword("fn".to_string())) {
+                    return Err(format!("line {}: only a function can be exported: write 'export fn name(...)'", self.line()));
+                }
+            }
+            let mut function = self.parse_function().map_err(|e| format!("line {}: {}", self.line(), e))?;
+            function.exported = exported;
             functions.push(function);
         }
         if functions.is_empty() {

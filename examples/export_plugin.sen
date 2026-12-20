@@ -1,0 +1,16 @@
+# A plugin a host app calls. `export fn` marks what the host may call; every other function
+# stays inside the program. An export takes and returns plain values (Int, Bool, Text, a List,
+# a record) and may take keys, which the host issues itself for each call (see python/).
+# expect: score(3, 4) = 25
+# expect: cap(150) = 100
+
+fn square(n: Int) -> Int:
+    return n * n
+
+export fn score(a: Int, b: Int) -> Int:
+    return square(a) + square(b)
+
+export fn cap(n: Int) -> Int:
+    if n > 100:
+        return 100
+    return n

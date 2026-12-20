@@ -174,6 +174,36 @@ pub fn check_program(functions: &[Function], records: &[Record]) -> Result<Vec<H
     functions.iter().map(|function| check_function(function, &table)).collect()
 }
 
+/// What a host may pass to and get back from an `export fn` other than main: plain values it can
+/// copy in and out (Int, Bool, Text, a List, a record), and as parameters the keys the host issues
+/// itself for the call. The host never takes a key from its caller, so none can be forged; it never
+/// gets one back, and only main ever has the Warden.
+fn check_export(function: &Function, table: &Table) -> Result<(), String> {
+    let plain = |ty: Type| matches!(ty, Type::Int | Type::Bool | Type::Text | Type::List(_) | Type::Record(_));
+    for param in &function.params {
+        let ty = table.ty(&param.ty)?;
+        if ty == Type::Warden {
+            return Err(format!(
+                "exported function '{}' may not receive a Warden: only main gets one (take the key it needs instead, like 'file: File')",
+                function.name
+            ));
+        }
+        if !plain(ty) && !ty.is_key() {
+            return Err(format!(
+                "exported function '{}' takes '{}: {}', but an export's parameters can be Int, Bool, Text, a List, a record or a key",
+                function.name, param.name, param.ty
+            ));
+        }
+    }
+    match &function.return_type {
+        Some(name) if !plain(table.ty(name)?) => Err(format!(
+            "exported function '{}' returns {}, but an export can return only Int, Bool, Text, a List or a record (return the ok value, or Text saying what went wrong)",
+            function.name, name
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, String>, String> {
     // Signature errors point at the `fn` line; body errors at their own statement.
     let at = |e: String| format!("line {}: {}", function.line, e);
@@ -184,6 +214,10 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
             return Err(at(format!("'{}' in uses is not a key type", name)));
         }
         uses.push(ty);
+    }
+
+    if function.exported && function.name != "main" {
+        check_export(function, table).map_err(at)?;
     }
 
     let mut scope: HashMap<String, Type> = HashMap::new();

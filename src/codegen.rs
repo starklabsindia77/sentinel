@@ -272,12 +272,13 @@ fn frees(function: &Function) -> bool {
 
 #[cfg(test)]
 pub fn to_wat(function: &Function, locals: &HashMap<String, String>) -> Result<String, String> {
-    module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals))
+    module_to_wat(std::slice::from_ref(function), &[], std::slice::from_ref(locals), &function.name)
 }
 
-/// One module holding every function, each exported under its own name.
+/// One module holding every function. Only `entry` is exported: an embedder can't call an
+/// inner function directly and hand it raw key handles its callers never had.
 /// `locals` is the type checker's output, one map per function.
-pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>]) -> Result<String, String> {
+pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashMap<String, String>], entry: &str) -> Result<String, String> {
     let mut module = String::from("(module\n");
     for (name, param, result) in BUILTINS {
         let result = if result.is_empty() { String::new() } else { format!(" (result {result})") };
@@ -288,7 +289,8 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut data = Vec::new();
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
-        funcs.push_str(&emit_function(function, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function) })?);
+        let export = function.name == entry;
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function) })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
@@ -303,7 +305,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     Ok(module)
 }
 
-fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
+fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<String, String> {
     let mut params = String::new();
     let mut locals = String::new();
     let mut body = String::new();
@@ -339,8 +341,9 @@ fn emit_function(function: &Function, cx: &mut Cx) -> Result<String, String> {
         body.push_str("unreachable\n    ");
     }
 
+    let export = if export { format!(" (export \"{}\")", function.name) } else { String::new() };
     Ok(format!(
-        "  (func ${name} (export \"{name}\"){}{}{}\n    {}  )\n",
+        "  (func ${name}{export}{}{}{}\n    {}  )\n",
         params,
         result,
         locals,

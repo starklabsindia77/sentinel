@@ -175,7 +175,7 @@ fn compile(source: &str, name: &str) -> Result<String, String> {
     if !functions.iter().any(|f| f.name == name) {
         return Err(format!("codegen: no function named '{}'", name));
     }
-    codegen::module_to_wat(&functions, &records, &locals).map_err(|e| format!("codegen: {}", e))
+    codegen::module_to_wat(&functions, &records, &locals, name).map_err(|e| format!("codegen: {}", e))
 }
 
 /// Instantiate `wat` against `host` and call its export `name` with i64 args.
@@ -941,6 +941,20 @@ mod tests {
         // A Text that escapes through a result, or that a later pass reads, is never freed early.
         let kept = "fn word(i: Int) -> Text:\n    let a = \"ab\" + \"cd\"\n    return a + \"ef\"\n\nfn main() -> Int:\n    let first = word(0)\n    for i in range(0, 1000):\n        let w = word(i)\n        if w != first:\n            return 1\n    if first == \"abcdef\":\n        return 0\n    return 2\n";
         assert_eq!(compile_and_run_with(kept, "main", &[], tight()), Ok(0));
+    }
+
+    #[test]
+    fn only_the_entry_function_is_exported() {
+        // An embedder can't call read_note itself and hand it any File handle it likes.
+        let src = format!("{READ_NOTE}fn peek(n: Int) -> Int:\n    return n + 1\n\nfn main(warden: Warden) -> Int uses File:\n    return read_note(file_key(warden)) + peek(0)\n");
+        let wat = super::compile(&src, "main").unwrap();
+        let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wat).unwrap();
+        let exports: Vec<&str> = module.exports().map(|e| e.name()).collect();
+        assert_eq!(exports, ["rt.memory", "rt.alloc", "main"]);
+        for inner in ["peek", "read_note"] {
+            assert_eq!(run(&wat, inner, &[0], Host::allowing_file(notes())), Err(format!("runtime: no export named '{inner}'")));
+        }
+        assert!(run(&wat, "main", &[], Host::allowing_file(notes())).is_ok());
     }
 
     #[test]

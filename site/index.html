@@ -93,7 +93,7 @@ print(result.value, result.output)</code></pre>
     <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox, so nothing carries over to the next one.</span></div>
     <div class="card"><b>No forged keys</b><span>Access comes only from your app. Code can't invent it, and your Python never holds it.</span></div>
   </div>
-  <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first one runs; the other four are refused or stopped. The Python package builds from the repo today and will be on PyPI soon.</p>
+  <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first one runs; the other four are refused or stopped. Install the Python package with <code>pip install sentinel-lang</code>.</p>
 
   <h2 id="keys">The code says what it touches</h2>
   <p>Access works through <strong>keys</strong>. Each function lists the keys it uses, the compiler checks every call against that list, and only the host can hand keys out.</p>
@@ -148,8 +148,8 @@ sentinel run game.sen --allow-random            <span class="cm"># may use rando
 sentinel run timer.sen --allow-clock            <span class="cm"># may read the clock</span></code></pre>
 
   <h2 id="next">Where it's going</h2>
-  <p><b>Today:</b> the <code>sentinel</code> command line, a Python package, keys for files, clock and randomness, and functions an app may call with <code>export fn</code>.<br>
-  <b>Next:</b> the Python package on PyPI, a Node.js package so JavaScript apps can run untrusted code through Sentinel too, running in the browser, and network access limited to the hosts you allow.</p>
+  <p><b>Today:</b> the <code>sentinel</code> command line, the <code>sentinel-lang</code> Python package on PyPI, keys for files, clock and randomness, and functions an app may call with <code>export fn</code>.<br>
+  <b>Next:</b> a Node.js package so JavaScript apps can run untrusted code through Sentinel too, running in the browser, and network access limited to the hosts you allow.</p>
   <p>Sentinel is an early research prototype. It has not had an outside security audit yet. If you find a way to break it, please <a href="https://github.com/starklabsindia77/sentinel/security/advisories/new">report it privately</a>. Ideas and questions are welcome in <a href="https://github.com/starklabsindia77/sentinel/issues">issues</a>.</p>
 
   <footer>

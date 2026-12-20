@@ -177,7 +177,7 @@ r = prog.call("report", host, "data/notes.txt")          # only main and `export
 print(r.value, r.output)                                 # runtime errors raise sentinel.RuntimeError
 ```
 
-A plugin marks what the app may call with `export fn`. Its key parameters are never Python values: the host issues them for each call, or refuses. [`python/examples/agent_plugin.py`](python/examples/agent_plugin.py) runs one plugin that works and refuses others that try the network, a file outside `data/`, or an endless loop. It isn't on PyPI yet: build it with `cd python && maturin develop`.
+A plugin marks what the app may call with `export fn`. Its key parameters are never Python values: the host issues them for each call, or refuses. [`python/examples/agent_plugin.py`](python/examples/agent_plugin.py) runs one plugin that works and refuses others that try the network, a file outside `data/`, or an endless loop. Install it with `pip install sentinel-lang`.
 
 ### Tests
 

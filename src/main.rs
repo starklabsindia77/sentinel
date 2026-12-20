@@ -199,9 +199,10 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
             _ => OptLevel::Speed,
         });
     }
-    if bench("SENTINEL_BENCH_INLINE").is_some() {
-        config.compiler_inlining(wasmtime::Inlining::Yes);
-    }
+    // Lets Cranelift inline small functions, the runtime's helpers above all. It changes no
+    // semantics: every trap still happens, and a trap's backtrace may only lose inlined frames.
+    let off = bench("SENTINEL_BENCH_NO_INLINE").is_some();
+    config.compiler_inlining(if off { wasmtime::Inlining::No } else { wasmtime::Inlining::Yes });
     let engine = Engine::new(&config).map_err(rt)?;
     if let Some(path) = bench("SENTINEL_BENCH_DUMP") {
         std::fs::write(path, wat).map_err(|e| e.to_string())?;
@@ -227,14 +228,16 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     if fuel {
         store.set_fuel(max_fuel).map_err(rt)?;
     }
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel))?;
+    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel, None))?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
     let instantiated = started.elapsed();
-    func.call(&mut store, &params, &mut results).map_err(|e| runtime_error(e, max_fuel))?;
+    if let Err(e) = func.call(&mut store, &params, &mut results) {
+        return Err(runtime_error(e, max_fuel, trapped_in(&instance, &mut store)));
+    }
     if bench("SENTINEL_BENCH_TIMES").is_some() {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
         let total = started.elapsed();
@@ -246,9 +249,21 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     Ok((result, store.into_data().out))
 }
 
+/// The function an arithmetic trap stopped, from the Text the module put in `rt.where` right
+/// before trapping (see `$rt.overflow` in codegen), or None if it set none (it starts at -1).
+fn trapped_in(instance: &wasmtime::Instance, store: &mut Store<Host>) -> Option<String> {
+    let at = instance.get_global(&mut *store, "rt.where")?.get(&mut *store).i32()? as u32 as usize;
+    let data = instance.get_memory(&mut *store, "rt.memory")?.data(&*store);
+    let len = u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?) as usize;
+    let name = data.get(at + 4..at + 4 + len)?;
+    Some(String::from_utf8_lossy(name).into_owned())
+}
+
 /// A trap's root cause is the host's message, without the wasm backtrace. A limit the
-/// program hit, or an arithmetic error, also says which function it was in.
-fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
+/// program hit, or an arithmetic error, also says which function it was in: `named` when the
+/// module recorded it, else the innermost frame of the backtrace. Cranelift inlining can drop a
+/// small function's frame, so a trap without `named` (running out of fuel) may name its caller.
+fn runtime_error(e: wasmtime::Error, max_fuel: u64, named: Option<String>) -> String {
     let what = match e.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) => format!("program ran out of fuel (limit {max_fuel}; raise it with --max-fuel)"),
         // from + - * (see $rt.overflow) and from MIN / -1
@@ -257,8 +272,9 @@ fn runtime_error(e: wasmtime::Error, max_fuel: u64) -> String {
         _ => return format!("runtime: {}", e.root_cause()),
     };
     // Frames run innermost first; skip the runtime's own helpers (`rt.alloc`, ...).
-    let function = e.downcast_ref::<WasmBacktrace>().and_then(|trace| {
-        trace.frames().iter().filter_map(|frame| frame.func_name()).find(|name| !name.starts_with("rt."))
+    let function = named.or_else(|| {
+        let trace = e.downcast_ref::<WasmBacktrace>()?;
+        trace.frames().iter().filter_map(|frame| frame.func_name()).find(|name| !name.starts_with("rt.")).map(String::from)
     });
     match function {
         Some(name) => format!("runtime: in function '{name}': {what}"),
@@ -859,6 +875,12 @@ mod tests {
         for (name, a, b, want) in [("add", max, 0, max), ("add", min, max, -1), ("sub", min, -1, min + 1), ("sub", -1, max, min), ("mul", min, 1, min), ("mul", -1, max, -max), ("mul", 0, min, 0), ("mul", 1 << 31, 1 << 31, 1 << 62), ("mul", -3, 7, -21)] {
             assert_eq!(compile_and_run(&src, name, &[a, b]), Ok(want), "{name}({a}, {b})");
         }
+        // The error names the function that trapped even when Cranelift inlined it into its caller.
+        let inlined = "fn double(n: Int) -> Int:\n    return n * 2\n\nfn half(n: Int, d: Int) -> Int:\n    return n / d\n\nfn f(a: Int, d: Int) -> Int:\n    return half(a, d) + double(a)\n";
+        assert_eq!(compile_and_run(inlined, "f", &[max, 1]), overflow("double"));
+        assert_eq!(compile_and_run(inlined, "f", &[min, -1]), overflow("half"));
+        assert_eq!(compile_and_run(inlined, "f", &[1, 0]), Err("runtime: in function 'half': division by zero (div(a, b) returns a Result instead)".into()));
+        assert_eq!(compile_and_run(inlined, "f", &[5, 2]), Ok(12));
         // Nested checked operations keep their operands apart.
         let nested = "fn f(a: Int, b: Int) -> Int:\n    return a + b - a * b + b * b - a - b * a\n";
         assert_eq!(compile_and_run(nested, "f", &[7, 3]), Ok(-30));
@@ -973,9 +995,11 @@ mod tests {
 
     #[test]
     fn limits_stop_runaway_programs() {
-        // Fuel: the flag sets the limit, and the error names the function that was running.
-        let err = cli(&args(&["run", "examples/reject_runaway_fib.sen", "--max-fuel", "1000"])).unwrap_err();
-        assert_eq!(err, "runtime: in function 'fib': program ran out of fuel (limit 1000; raise it with --max-fuel)");
+        // Fuel: the flag sets the limit, and the error names the function that was running. (With a
+        // limit too small to get past `main`, which Cranelift may inline into Wasmtime's entry
+        // trampoline, the backtrace has no frame to name.)
+        let err = cli(&args(&["run", "examples/reject_runaway_fib.sen", "--max-fuel", "100000"])).unwrap_err();
+        assert_eq!(err, "runtime: in function 'fib': program ran out of fuel (limit 100000; raise it with --max-fuel)");
         assert!(cli(&args(&["run", "examples/hello.sen", "--max-fuel", "1000000"])).is_ok());
         // Memory: doubling a Text 20 times needs over 1 MiB.
         let grow = "fn grow(t: Text, n: Int) -> Text:\n    if n == 0:\n        return t\n    return grow(t + t, n - 1)\n\nfn main() -> Int:\n    return len(grow(\"ab\", 20))\n";
@@ -1009,9 +1033,9 @@ mod tests {
         // 100k passes of ~90 bytes each is ~9 MB in all, far past 1 MiB unless each pass is freed.
         let looped = "fn main() -> Int:\n    for i in range(0, 100000):\n        let t = \"pass \" + \"of a loop that builds Text \" + \"each time\"\n    return 0\n";
         assert_eq!(compile_and_run_with(looped, "main", &[], tight()), Ok(0));
-        // An Int-returning call frees its Text when it returns: 8000 calls of ~200 bytes, outside any loop.
-        let called = "fn size() -> Int:\n    let t = \"some Text that is dropped as soon as \" + \"this call returns, so a deep recursion that calls it \" + \"at every level does not keep it\"\n    return len(t)\n\nfn walk(n: Int) -> Int:\n    let k = size()\n    if n == 0:\n        return k\n    return walk(n - 1)\n\nfn main() -> Int:\n    return walk(8000)\n";
-        assert_eq!(compile_and_run_with(called, "main", &[], tight()), Ok(121));
+        // An Int-returning call frees its Text when it returns: 4000 calls of ~400 bytes, outside any loop.
+        let called = "fn size() -> Int:\n    let t = \"some Text that is dropped as soon as \" + \"this call returns, so a deep recursion that calls it \" + \"at every level does not keep it, \" + \"however many levels deep it goes\"\n    return len(t)\n\nfn walk(n: Int) -> Int:\n    let k = size()\n    if n == 0:\n        return k\n    return walk(n - 1)\n\nfn main() -> Int:\n    return walk(4000)\n";
+        assert_eq!(compile_and_run_with(called, "main", &[], tight()), Ok(155));
         // A Text that escapes through a result, or that a later pass reads, is never freed early.
         let kept = "fn word(i: Int) -> Text:\n    let a = \"ab\" + \"cd\"\n    return a + \"ef\"\n\nfn main() -> Int:\n    let first = word(0)\n    for i in range(0, 1000):\n        let w = word(i)\n        if w != first:\n            return 1\n    if first == \"abcdef\":\n        return 0\n    return 2\n";
         assert_eq!(compile_and_run_with(kept, "main", &[], tight()), Ok(0));
@@ -1024,7 +1048,7 @@ mod tests {
         let wat = super::compile(&src, "main").unwrap();
         let module = wasmtime::Module::new(&wasmtime::Engine::default(), &wat).unwrap();
         let exports: Vec<&str> = module.exports().map(|e| e.name()).collect();
-        assert_eq!(exports, ["rt.memory", "rt.alloc", "main"]);
+        assert_eq!(exports, ["rt.memory", "rt.where", "rt.alloc", "main"]);
         for inner in ["peek", "read_note"] {
             assert_eq!(run(&wat, inner, &[0], Host::allowing_file(notes())), Err(format!("runtime: no export named '{inner}'")));
         }

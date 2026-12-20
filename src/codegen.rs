@@ -142,14 +142,18 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     i64.div_s
     call $rt.cell)
   ;; + - * stop the program on overflow instead of wrapping. The trap is wasm's own integer-overflow
-  ;; trap (MIN / -1), which the runner reports as "integer overflow".
-  (func $rt.overflow
+  ;; trap (MIN / -1), which the runner reports as "integer overflow". `$at` is the Text naming the
+  ;; function that overflowed: it goes in `$rt.where` just before the trap, so the runner can name
+  ;; the function even when Cranelift inlined it and its frame is gone from the backtrace.
+  (func $rt.overflow (param $at i32)
+    local.get $at
+    global.set $rt.where
     i64.const -9223372036854775808
     i64.const -1
     i64.div_s
     drop)
   ;; a * b overflowed unless a is 0 or the wrapped product divided by a gives b back (MIN * -1 can't be divided back, so it is checked first)
-  (func $rt.mul (param $a i64) (param $b i64) (result i64) (local $r i64)
+  (func $rt.mul (param $a i64) (param $b i64) (param $at i32) (result i64) (local $r i64)
     local.get $a
     i64.const -1
     i64.eq
@@ -158,6 +162,7 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     i64.eq
     i32.and
     if
+      local.get $at
       call $rt.overflow
     end
     local.get $a
@@ -174,10 +179,30 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
       local.get $b
       i64.ne
       if
+        local.get $at
         call $rt.overflow
       end
     end
     local.get $r)
+  ;; a / b, naming the function (see $rt.overflow) when it is about to trap on a zero divisor or MIN / -1
+  (func $rt.quot (param $a i64) (param $b i64) (param $at i32) (result i64)
+    local.get $b
+    i64.eqz
+    local.get $b
+    i64.const -1
+    i64.eq
+    local.get $a
+    i64.const -9223372036854775808
+    i64.eq
+    i32.and
+    i32.or
+    if
+      local.get $at
+      global.set $rt.where
+    end
+    local.get $a
+    local.get $b
+    i64.div_s)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -268,6 +293,19 @@ struct Cx<'a> {
     /// The `for` loops around the code being emitted, innermost last: each one's counter name
     /// (its labels and locals are named after it) and whether it resets the heap after a pass.
     loops: Vec<(String, bool)>,
+    /// This function's name, and where it was laid out as a Text once a trap needed it.
+    name: &'a str,
+    at: Option<usize>,
+}
+
+/// The address of the Text naming this function, for `$rt.where` (see `$rt.overflow`).
+fn at(cx: &mut Cx) -> usize {
+    *cx.at.get_or_insert_with(|| {
+        let place = cx.data.len();
+        cx.data.extend_from_slice(&(cx.name.len() as u32).to_le_bytes());
+        cx.data.extend_from_slice(cx.name.as_bytes());
+        place
+    })
 }
 
 /// Whether a loop body assigns a pointer value (Text, List, Result or record) to a name declared
@@ -336,11 +374,13 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
         let export = function.name == entry;
-        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function), loops: Vec::new() })?);
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function), loops: Vec::new(), name: &function.name, at: None })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
     module.push_str(&format!("  (global $rt.heap (mut i32) (i32.const {}))\n", data.len()));
+    // -1, or the Text naming the function a trap is about to stop (set only right before one).
+    module.push_str("  (global $rt.where (export \"rt.where\") (mut i32) (i32.const -1))\n");
     // Fresh memory is all zeros, so data that is only zeros (like the std's "" literals) needs no
     // segment; a segment also costs fuel when the module is instantiated, before `main` runs.
     if data.iter().any(|&b| b != 0) {
@@ -423,7 +463,9 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
 /// result's sign differs from both operands' (add) or from a's while a and b differ in sign (sub).
 const CHECKED_ADD: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.add\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.r\n    local.get $rt.b\n    i64.xor\n    i64.and";
 const CHECKED_SUB: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.sub\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.a\n    local.get $rt.b\n    i64.xor\n    i64.and";
-const CHECKED_END: &str = "\n    i64.const 0\n    i64.lt_s\n    if\n    call $rt.overflow\n    end\n    local.get $rt.r";
+fn checked_end(at: usize) -> String {
+    format!("\n    i64.const 0\n    i64.lt_s\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r")
+}
 
 const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
@@ -670,11 +712,13 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
                     '-' => "i64.sub",
                     _ => "i64.mul",
                 },
-                '+' => &format!("{CHECKED_ADD}{CHECKED_END}"),
-                '-' => &format!("{CHECKED_SUB}{CHECKED_END}"),
-                '*' => "call $rt.mul",
+                '+' => &format!("{CHECKED_ADD}{}", checked_end(at(cx))),
+                '-' => &format!("{CHECKED_SUB}{}", checked_end(at(cx))),
+                '*' => &format!("i32.const {}\n    call $rt.mul", at(cx)),
+                // a constant divisor other than 0 and -1 can never trap
+                '/' if matches!(**right, Expr::Int(n) if n != 0 && n != -1) => "i64.div_s",
                 // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form
-                '/' => "i64.div_s",
+                '/' => &format!("i32.const {}\n    call $rt.quot", at(cx)),
                 other => return Err(format!("no instruction for operator '{}'", other)),
             };
             out.push_str(instr);

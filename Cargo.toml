@@ -11,6 +11,10 @@ repository = "https://github.com/starklabsindia77/sentinel"
 getrandom = "0.4"
 wasmtime = "51.0.2"
 
+[features]
+# Dev-only switches for bench/run.py (SENTINEL_BENCH_* variables); never in shipped builds.
+bench = []
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

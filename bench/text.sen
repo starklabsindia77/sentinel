@@ -1,0 +1,18 @@
+# Build a line of 8 words by appending, 1 million times; count lines equal to a target.
+fn main(warden: Warden) -> Int:
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon"]
+    let chars = 0
+    let same = 0
+    for i in range(0, 1000000):
+        let line = ""
+        for j in range(0, 8):
+            let k = i + j
+            let w = k - k / 5 * 5
+            line = line + words[w] + ","
+        chars = chars + len(line)
+        if line == "alpha,beta,gamma,delta,epsilon,alpha,beta,gamma,":
+            same = same + 1
+    if chars == 49600000:
+        if same == 200000:
+            print("text = 49600000 200000")
+    return 0

@@ -1,0 +1,17 @@
+# Count primes below 2 million by trial division: nested loops with an early break.
+fn main(warden: Warden) -> Int:
+    let count = 0
+    for n in range(2, 2000000):
+        let prime = true
+        for d in range(2, n):
+            if d * d > n:
+                break
+            let q = n / d
+            if q * d == n:
+                prime = false
+                break
+        if prime:
+            count = count + 1
+    if count == 148933:
+        print("primes = 148933")
+    return 0

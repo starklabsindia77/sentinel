@@ -9,7 +9,7 @@ mod stress;
 
 use parser::Parser;
 use host::Host;
-use wasmtime::{Config, Engine, Linker, Module, Store, Trap, Val, WasmBacktrace};
+use wasmtime::{Config, Engine, Linker, Module, OptLevel, Store, Trap, Val, WasmBacktrace};
 
 
 #[derive(Debug, PartialEq)]
@@ -188,22 +188,58 @@ fn run(wat: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
 /// Like `run`, but also returns what the program printed.
 fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<(i64, String), String> {
     let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
-    let engine = Engine::new(Config::new().consume_fuel(true)).map_err(rt)?;
-    let module = Module::new(&engine, wat).map_err(rt)?;
+    let started = std::time::Instant::now();
+    let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
+    let mut config = Config::new();
+    config.consume_fuel(fuel);
+    if let Some(level) = bench("SENTINEL_BENCH_OPT") {
+        config.cranelift_opt_level(match level.as_str() {
+            "none" => OptLevel::None,
+            "size" => OptLevel::SpeedAndSize,
+            _ => OptLevel::Speed,
+        });
+    }
+    if bench("SENTINEL_BENCH_INLINE").is_some() {
+        config.compiler_inlining(wasmtime::Inlining::Yes);
+    }
+    let engine = Engine::new(&config).map_err(rt)?;
+    if let Some(path) = bench("SENTINEL_BENCH_DUMP") {
+        std::fs::write(path, wat).map_err(|e| e.to_string())?;
+    }
+    let cwasm = bench("SENTINEL_BENCH_CWASM").filter(|path| std::path::Path::new(path).exists());
+    let module = match (cwasm, bench("SENTINEL_BENCH_LOAD")) {
+        // SAFETY: dev-only; the file was written by `serialize` below, by this same build and config.
+        (Some(path), _) => unsafe { Module::deserialize_file(&engine, path) },
+        (None, Some(path)) => Module::from_file(&engine, path),
+        (None, None) => Module::new(&engine, wat),
+    }
+    .map_err(rt)?;
+    if let Some(path) = bench("SENTINEL_BENCH_CWASM").filter(|path| !std::path::Path::new(path).exists()) {
+        std::fs::write(path, module.serialize().map_err(rt)?).map_err(|e| e.to_string())?;
+    }
+    let compiled = started.elapsed();
     let mut linker = Linker::new(&engine);
     host::link(&mut linker).map_err(rt)?;
     host.start();
     let max_fuel = host.max_fuel;
     let mut store = Store::new(&engine, host);
     store.limiter(|host| host);
-    store.set_fuel(max_fuel).map_err(rt)?;
+    if fuel {
+        store.set_fuel(max_fuel).map_err(rt)?;
+    }
     let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel))?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
     let params: Vec<Val> = args.iter().map(|&a| Val::I64(a)).collect();
     let mut results = [Val::I64(0)];
+    let instantiated = started.elapsed();
     func.call(&mut store, &params, &mut results).map_err(|e| runtime_error(e, max_fuel))?;
+    if bench("SENTINEL_BENCH_TIMES").is_some() {
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+        let total = started.elapsed();
+        eprintln!("wasmtime-compile {:.2} ms, instantiate {:.2} ms, run {:.2} ms", ms(compiled), ms(instantiated - compiled), ms(total - instantiated));
+    }
     let result = results[0]
         .i64()
         .ok_or_else(|| "runtime: result is not an i64".to_string())?;
@@ -241,7 +277,18 @@ fn compile_and_run_with(source: &str, name: &str, args: &[i64], host: Host) -> R
 }
 
 fn compile_and_run_output(source: &str, name: &str, args: &[i64], host: Host) -> Result<(i64, String), String> {
-    run_with_output(&compile(source, name)?, name, args, host)
+    let started = std::time::Instant::now();
+    let wat = compile(source, name)?;
+    if bench("SENTINEL_BENCH_TIMES").is_some() {
+        eprintln!("sentinel-compile {:.2} ms", started.elapsed().as_secs_f64() * 1e3);
+    }
+    run_with_output(&wat, name, args, host)
+}
+
+/// Dev-only switches for bench/run.py, read only in a `--features bench` build; shipped builds
+/// ignore every SENTINEL_BENCH_* variable, so none of them can weaken a real run.
+fn bench(var: &str) -> Option<String> {
+    if cfg!(feature = "bench") { std::env::var(var).ok() } else { None }
 }
 
 #[allow(dead_code)] // used by tests

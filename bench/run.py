@@ -83,7 +83,7 @@ if variants_on:
         dev_row("  (g) no checks, no fuel", NO_OVERFLOW="1", NO_FUEL="1"),
         dev_row("  (e) Cranelift opt none", OPT="none"),
         dev_row("  (e) Cranelift opt speed_and_size", OPT="size"),
-        dev_row("  (e) Cranelift inlining off", NO_INLINE="1"),
+        dev_row("  (e) Cranelift inlining on", INLINE="1"),
     ]
     if wasm_opt:
         rows += [opt_row("  (d) wasm-opt -O3"), opt_row("  (g) wasm-opt, no checks, no fuel", NO_OVERFLOW="1", NO_FUEL="1")]

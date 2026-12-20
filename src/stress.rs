@@ -290,7 +290,10 @@ fn huge_allocations_trap() {
     let wat = compile("fn main() -> Int:\n    return 0\n", "main").unwrap();
     let probe = |body: &str| {
         let module = format!("{}  (func (export \"probe\") (result i64) {body}))\n", wat.trim_end().strip_suffix(')').unwrap());
-        run(&module, "probe", &[], Host::default())
+        // No memory limit below wasm32's own 4 GiB, so the allocator's checks are what stop it.
+        let mut host = Host::default();
+        host.max_memory = 4 << 30;
+        run(&module, "probe", &[], host)
     };
     // -1 is 4 GiB - 1 as an unsigned size: the heap pointer would wrap back below live data.
     let err = probe("i32.const 8 call $rt.alloc drop i32.const -1 call $rt.alloc drop i64.const 0").unwrap_err();

@@ -3,10 +3,15 @@
 
 use std::path::PathBuf;
 
-use wasmtime::{Caller, Error, Linker};
+use wasmtime::{Caller, Error, Linker, ResourceLimiter};
+
+/// Default limits, each changed with a `sentinel run` flag (`--max-fuel`, `--max-memory`, `--max-output`).
+/// Fuel is roughly one unit per wasm instruction: fib(35) needs about 0.3 billion.
+pub const DEFAULT_FUEL: u64 = 2_000_000_000;
+pub const DEFAULT_MEMORY: usize = 128 << 20;
+pub const DEFAULT_OUTPUT: usize = 1 << 20;
 
 /// What the host is willing to grant. Everything is refused by default; Network access is never granted yet.
-#[derive(Default)]
 pub struct Host {
     /// The one file a File key may read; `None` means no File key is issued.
     pub file: Option<PathBuf>,
@@ -15,7 +20,48 @@ pub struct Host {
     pub random: bool,
     /// Everything the program printed, one line per `print`.
     pub out: String,
+    /// Wasm instructions the program may run, bytes of linear memory it may hold, bytes it may print.
+    pub max_fuel: u64,
+    pub max_memory: usize,
+    pub max_output: usize,
     keys: Vec<Key>,
+}
+
+impl Default for Host {
+    fn default() -> Host {
+        Host {
+            file: None,
+            clock: false,
+            random: false,
+            out: String::new(),
+            max_fuel: DEFAULT_FUEL,
+            max_memory: DEFAULT_MEMORY,
+            max_output: DEFAULT_OUTPUT,
+            keys: Vec::new(),
+        }
+    }
+}
+
+/// Wasmtime asks before any memory grows, at instantiation too; past the limit the program stops.
+impl ResourceLimiter for Host {
+    fn memory_growing(&mut self, _current: usize, desired: usize, maximum: Option<usize>) -> Result<bool, Error> {
+        // Past wasm32's own 4 GiB, growth fails the ordinary way and the allocator traps.
+        if maximum.is_some_and(|max| desired > max) {
+            return Ok(false);
+        }
+        if desired > self.max_memory {
+            return Err(Error::msg(format!(
+                "program ran out of memory (limit {} MiB; raise it with --max-memory)",
+                self.max_memory >> 20
+            )));
+        }
+        Ok(true)
+    }
+
+    // Sentinel modules declare no tables; refuse any growth.
+    fn table_growing(&mut self, _current: usize, desired: usize, _maximum: Option<usize>) -> Result<bool, Error> {
+        Ok(desired == 0)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,7 +181,14 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     // print needs no key: it writes only to the host's own output buffer.
     linker.func_wrap(IMPORTS, "print", |mut c: Caller<'_, Host>, text: i32| -> Result<(), Error> {
         let bytes = text_at(&mut c, text)?;
-        let out = &mut c.data_mut().out;
+        let host = c.data_mut();
+        if host.out.len() + bytes.len() + 1 > host.max_output {
+            return Err(Error::msg(format!(
+                "program printed more than {} KiB (raise it with --max-output)",
+                host.max_output >> 10
+            )));
+        }
+        let out = &mut host.out;
         out.push_str(&String::from_utf8_lossy(&bytes));
         out.push('\n');
         Ok(())

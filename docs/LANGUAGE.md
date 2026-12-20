@@ -52,6 +52,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 ## Expressions
 
 - Integer literals, `true`, `false`, and names.
+- There are no negative literals and no unary minus: `-1` is "expected a value, found '-'". Write `0 - 1` instead.
 - `+ - * /` on `Int`, with the usual precedence. `Int` is 64 bits. A `+`, `-` or `*` whose result doesn't fit stops the program with "integer overflow"; it never wraps around. `/` by zero stops it with "division by zero", and the minimum Int divided by `-1` with "integer overflow". Each error names the function it happened in. Use `div` to handle division errors instead.
 - `div(a, b)` gives a `Result(Int)`: `ok(a / b)`, or `err("division by zero")`, or `err("division overflow")` for the minimum Int divided by `-1`. It needs no key. The quotient rounds toward zero, like `/`.
 - `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.

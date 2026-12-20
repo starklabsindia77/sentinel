@@ -1,0 +1,20 @@
+# prompt: Declare a record `Rect` with Int fields `width` and `height`, in that order. Write `area`,
+# prompt: which gives width times height, and `fits`, which says whether `inner` fits inside `outer`
+# prompt: without turning it (both sides no larger).
+# signature: fn area(r: Rect) -> Int
+# signature: fn fits(inner: Rect, outer: Rect) -> Bool
+# expect: area(Rect(3, 4)) = 12
+# expect: fits(Rect(2, 3), Rect(2, 5)) = true
+# expect: fits(Rect(3, 2), Rect(2, 5)) = false
+
+record Rect:
+    width: Int
+    height: Int
+
+fn area(r: Rect) -> Int:
+    return r.width * r.height
+
+fn fits(inner: Rect, outer: Rect) -> Bool:
+    if inner.width > outer.width:
+        return false
+    return inner.height <= outer.height

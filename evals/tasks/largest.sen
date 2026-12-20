@@ -1,0 +1,13 @@
+# prompt: Return the largest number in a list. If the list is empty, return `fallback` instead.
+# signature: fn largest(xs: List(Int), fallback: Int) -> Int
+# expect: largest([3, 9, 2], 0) = 9
+# expect: largest([0 - 7, 0 - 3, 0 - 9], 0) = -3
+# expect: largest([], 42) = 42
+
+fn largest(xs: List(Int), fallback: Int) -> Int:
+    if len(xs) == 0:
+        return fallback
+    let best = xs[0]
+    for i in range(1, len(xs)):
+        best = max(best, xs[i])
+    return best

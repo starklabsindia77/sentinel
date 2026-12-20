@@ -1,0 +1,13 @@
+# prompt: Read the current Unix time and print "clock ok" if it is after 1700000000, else "clock wrong".
+# prompt: The host grants the Clock key. Declare the keys the program needs, and no others.
+# signature: fn main(warden: Warden) -> Int
+# uses: main Clock
+# allow-clock
+# prints: clock ok
+
+fn main(warden: Warden) -> Int uses Clock:
+    if now(clock_key(warden)) > 1700000000:
+        print("clock ok")
+    else:
+        print("clock wrong")
+    return 0

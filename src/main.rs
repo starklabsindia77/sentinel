@@ -902,7 +902,7 @@ mod tests {
         let start = wat.find(&format!("(func ${name} ")).unwrap();
         let body = &wat[start..];
         let body = &body[..body[1..].find("\n  (func ").map_or(body.len(), |end| end + 1)];
-        (body.matches("call $rt.overflow").count(), body.matches("call $rt.list_at").count())
+        (body.matches("call $rt.overflow").count(), body.matches("i64.le_u\n    if\n    unreachable").count())
     }
 
     #[test]

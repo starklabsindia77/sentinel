@@ -94,23 +94,6 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $v
     i64.store offset=4
     local.get $l)
-  ;; an index outside 0..len (negative ones too, as unsigned) traps, so a list never reads past its items
-  (func $rt.list_at (param $l i32) (param $i i64) (result i64)
-    local.get $i
-    local.get $l
-    i32.load
-    i64.extend_i32_u
-    i64.ge_u
-    if
-      unreachable
-    end
-    local.get $l
-    local.get $i
-    i32.wrap_i64
-    i32.const 8
-    i32.mul
-    i32.add
-    i64.load offset=4)
   ;; div(a, b): err for a zero divisor and for MIN / -1, the two cases where i64.div_s traps
   (func $rt.div (param $a i64) (param $b i64) (param $zero i32) (param $overflow i32) (result i32)
     local.get $b
@@ -552,8 +535,8 @@ fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<Strin
         None => String::new(),
     };
 
-    // Scratch for checked + and - (inlined, since they are the hottest operations): see `CHECKED`.
-    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64)");
+    // Scratch for the checks emitted inline (see `CHECKED_ADD` and `CHECKED_INDEX`).
+    locals.push_str(" (local $rt.a i64) (local $rt.b i64) (local $rt.r i64) (local $rt.l i32)");
     if cx.frees {
         locals.push_str(" (local $rt.mark i32)");
         body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
@@ -604,6 +587,11 @@ const CHECKED_MUL: &str = "i64.mul_wide_s\n    local.set $rt.b\n    local.tee $r
 fn checked_end(at: usize) -> String {
     format!("\n    i64.const 0\n    i64.lt_s\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r")
 }
+
+/// `list[index]` with the list and the index on the stack: an index outside 0..len (negative ones
+/// too, as unsigned) traps, so a read never lands next to the list. Then the item at 4 + 8 * index.
+const CHECKED_INDEX: &str = "local.set $rt.a\n    local.tee $rt.l\n    i32.load\n    i64.extend_i32_u\n    local.get $rt.a\n    i64.le_u\n    if\n    unreachable\n    end\n    local.get $rt.l\n    local.get $rt.a\n    ";
+const INDEX: &str = "i32.wrap_i64\n    i32.const 3\n    i32.shl\n    i32.add\n    i64.load offset=4\n    ";
 
 const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
@@ -834,8 +822,11 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             let safe = safe_index(list, index, cx);
             emit_expr(list, cx, out)?;
             emit_expr(index, cx, out)?;
-            // the item at 4 + 8 * index, read directly when the index is proven in bounds
-            out.push_str(if safe { "i32.wrap_i64\n    i32.const 3\n    i32.shl\n    i32.add\n    i64.load offset=4\n    " } else { "call $rt.list_at\n    " });
+            // read directly when the index is proven in bounds
+            if !safe {
+                out.push_str(CHECKED_INDEX);
+            }
+            out.push_str(INDEX);
             if item_wasm_type(list, cx) == "i32" {
                 out.push_str("i32.wrap_i64\n    ");
             }

@@ -204,7 +204,7 @@ The formatter fixes indentation (4 spaces per block), spacing around operators a
 | text building | 0.111 s | 0.189 s (1.7×) | 0.074 s (0.7×) | 0.92 s (8.3×) |
 | list sum | 0.112 s | 0.157 s (1.4×) | 0.066 s (0.6×) | 8.05 s (72×) |
 
-Sentinel's start-up is about 4 ms; that includes compiling the program and its standard library. Its work time includes fuel and every overflow and bounds check that can fail. The compiler emits the checks inline and drops only those it proves can't fail (see [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). What remains is mostly fuel, call overhead in `fib`, and the Text runtime. [bench/RESULTS.md](bench/RESULTS.md) has every variant measured, each speed-up step before and after, and what is left.
+Sentinel's start-up is about 4 ms; that includes compiling the program and its standard library. Its work time includes fuel and every overflow and bounds check that can fail. The compiler emits the checks inline and drops only those it proves can't fail (see [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md)). What remains is mostly fuel, the checks at each call in `fib` (which also makes twice as many calls as C, since clang turns one of its recursive calls into a loop), and the Text runtime. [bench/RESULTS.md](bench/RESULTS.md) has every variant measured, each speed-up step before and after, and what is left.
 
 ## Layout
 

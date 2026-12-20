@@ -244,12 +244,47 @@ So the default 4e9 now allows 0.1–0.4 s of work, or 85 million passes of `loop
 
 Wasmtime also charges a fixed 16385 fuel to copy a module's data in when it is instantiated, before `main` runs. Phase 1 paid it only for programs with Text literals. Now every program with a check has data (the function names for `rt.where`), so with a limit under about 20000 the program runs out before `main` and the error can't name a function. The cost is 0.0004% of the default.
 
+### fib breakdown: where a call's time goes
+
+`fib(35)` makes 29,860,703 calls in Sentinel. Each one evaluates `n < 2`, and the 14.9 million that don't return straight away evaluate `n - 1`, `n - 2` and the `+`. The times below are medians of 15 runs, minus 4 ms of start-up. They come from the bench build's switches, from the step-4 build (which still saved the heap mark), and from one experiment: overwriting the stack-limit check in a saved `.cwasm` with `nop`s. That is safe for a benchmark that never gets near the limit.
+
+| Variant | work | per Sentinel call |
+|---|---|---|
+| shipped | 69.5 ms | 2.33 ns |
+| shipped, stack-limit check removed | 69.4 ms | 2.33 ns |
+| no fuel | 58.4 ms | 1.96 ns |
+| no overflow checks | 60.3 ms | 2.02 ns |
+| no checks, no fuel | 30.4 ms | 1.02 ns |
+| no checks, no fuel, no stack-limit check | 29.8 ms | 1.00 ns |
+| no checks, no fuel, heap mark still saved (step 4) | 43.4 ms | 1.45 ns |
+| C (`cc -O2`) | 14.3 ms | 0.48 ns (0.96 ns per C call) |
+
+What each part costs, per call:
+
+- **Fuel check at function entry: about 1.0 ns alone, about 0.37 ns once the checks are in.** Wasmtime keeps the fuel counter in memory, not in a register. In `fib` it loads, adds to and stores that counter at entry, before each of the two recursive calls, after each call returns, and in every check's slow-path block: three loads and three stores per non-leaf call. The entry test itself is one compare and a branch to `out_of_gas`.
+- **Wasm stack-limit check: within noise (≤0.02 ns).** It is two dependent loads, an add, a compare and a branch at entry, and the loads hit the cache.
+- **Heap save and restore: removed by step 5.** Before step 5 it was a load and a store of `$rt.heap` per call. That cost 0.44 ns per call with checks and fuel off. With both on, removing it made the shipped `fib` slower, not faster (step 4: 61 ms; now: 69.5 ms). The machine code differs only by that load and store, and by saving five callee-saved registers instead of six, so this is a code-layout effect that Cranelift's output decides. It was not investigated further.
+- **Overflow check on `+` and `-`: about 0.94 ns alone, about 0.31 ns once fuel is in.** Each check is `eor`, `eor`, `and`, a compare and a branch. `fib` keeps all three. `n - 1` and `n - 2` can't overflow after `if n < 2: return n`, but the analysis only knows ranges for names that are never assigned and for loop counters. It does not use branch conditions, and `n` is a parameter.
+- **Fuel and checks overlap.** Each one alone costs about 1 ns per call, but both together cost 1.31 ns, not 2. They compete for the same thing: more live values around each call, and more callee-saved registers to spill (two with neither; five with both).
+- **The calling convention: no measurable cost.** With checks and fuel off, a Sentinel call takes 1.02 ns. Each C call takes 0.96 ns. Cranelift passes the instance pointer twice (callee and caller vmctx) and saves two callee-saved registers, about what clang does.
+
+**Clang does turn one recursive call into a loop.** `cc -O2 -S bench/fib.c` shows `fib(n - 2)` replaced by a loop that subtracts 2 from `n` and adds `fib(n - 1)` to an accumulator each pass. Only `fib(n - 1)` is still a call. C therefore makes 14,930,352 calls, exactly half of Sentinel's 29,860,703. That accounts for all of the 2× between C and Sentinel with checks and fuel off. The other 2.3× of the shipped gap is fuel and checks.
+
+What could close the gap, with estimates against today's 4.67×:
+
+1. **Drop the checks the `n < 2` guard proves safe.** This needs flow-sensitive ranges for parameters after an early `return`. `n - 1` and `n - 2` lose their checks; the `+` keeps its own. Estimate: about two thirds of the checks' 0.31 ns, so **−8% (about 4.3×)**. This doesn't change what any program does. It is the smallest change, and it's the next step.
+2. **A cheaper fuel scheme.** If fuel were charged only on loop back-edges, plus a call-depth limit, `fib` would run at the no-fuel speed, **about 3.9× (−16%)**, or about 2× with the checks also gone. But it does not bound running time. `fib(50)` makes about 4e10 calls and never goes deeper than 50, so it would run for minutes, and `examples/reject_runaway_fib.sen` would no longer be stopped. Any per-call scheme that keeps the bound has to charge calls somehow. Two options: keep the counter in a register across calls, which Wasmtime doesn't offer, or charge in batches in the caller. Wasmtime's epoch interruption costs one load and compare at entry and on back-edges, with no store, and does bound running time, but by wall-clock time, so it is not deterministic. Fuel semantics are unchanged in this PR. This is a recommendation to investigate, not a plan.
+3. **The same recursion-to-loop transform in Sentinel's compiler.** It halves the calls. Estimate: **about 2.3–2.6×** shipped, or about 1.0× C with checks and fuel off. It reorders the additions: `fib(n-1) + (fib(n-3) + (fib(n-5) + …))` becomes `((fib(n-1) + fib(n-3)) + fib(n-5)) + …`. With checked `+`, a different order can trap where the original doesn't, or the reverse, if the terms can have different signs. It can also change which call runs out of fuel first, or which `print` happens first. So the transform is allowed only when it is provably equivalent. Conditions: the function is pure (no keys, no `print`, no `read`). Every term is known to be non-negative, so every partial sum lies between 0 and the total, and both orders trap exactly when the total overflows. And the recursion matches the `f(n - a) + f(n - b)` shape with a base case. Proving that the terms are non-negative needs facts about return values, which the analysis doesn't have yet.
+4. **Phase 3, native code: little gain on its own.** Per call, Wasm on Cranelift already matches C once checks and fuel are off. A native backend would have to keep fuel and checks. Its only gain would be a fuel counter in a register (part of item 2), which a Wasmtime change could also provide.
+
+Combining 1 and 3 would bring `fib` to about 2–2.5× C with every check and fuel kept. Getting any closer means making fuel itself cheaper.
+
 ### What remains, and Phase 3
 
-- **fib (4.7× C)** is call overhead: Wasmtime's calling convention, the stack-limit check, and fuel at every entry. With checks and fuel off it is 2.0× C; JavaScript runs it at 3.8×. Getting it near C needs Sentinel to inline small or recursive functions itself, or a backend with a cheaper call.
+- **fib (4.7× C)** is fuel and checks at every call, plus twice as many calls as C, because clang turns one recursive call into a loop. The call itself costs what a C call does. See the fib breakdown above.
 - **loop (2.5× C)** keeps one checked `+` and fuel per pass, and its body has two divisions that C turns into multiplies; with checks and fuel off it is still 1.85×.
 - **text (1.7× C)** is the Text runtime: allocator calls, byte-by-byte `text_eq`, and copy-on-append. Inlining the helpers in codegen (worth about 15%) and comparing 8 bytes at a time are the next steps.
 - **primes (1.1×) and list (1.4×)** are near C; list's remaining gap is fuel (1.07× without it).
 
-**Phase 3 (a native backend) does not look necessary.** Loop-heavy code is at 1.1–2.5× C with every safety check and fuel on, and the remaining costs are fuel and Sentinel's own runtime, which a native backend would have to keep as well. Only call-heavy code like fib would gain much, and Sentinel-level inlining is the cheaper way to get it.
+**Phase 3 (a native backend) does not look necessary.** Loop-heavy code is at 1.1–2.5× C with every safety check and fuel on, and the remaining costs are fuel and Sentinel's own runtime, which a native backend would have to keep as well. Call-heavy code like fib wouldn't gain from it either: per call, Wasm already matches C, and the gap is fuel, checks, and the call count, which the compiler can work on directly.
 

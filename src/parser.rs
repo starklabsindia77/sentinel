@@ -41,6 +41,10 @@ pub enum StmtKind {
     Match { value: Expr, ok_name: String, ok_body: Vec<Stmt>, err_name: String, err_body: Vec<Stmt> },
     /// `for var in range(start, end):`, counting up from start while below end.
     For { var: String, start: Expr, end: Expr, body: Vec<Stmt> },
+    /// `name = value`, for a name made earlier with `let`.
+    Assign { name: String, value: Expr },
+    /// `break`: leave the innermost `for` loop now.
+    Break,
 }
 
 #[derive(Debug)]
@@ -275,7 +279,8 @@ impl Parser {
             self.pos += 1;
             let var = self.expect_ident()?;
             self.expect(Token::Keyword("in".to_string()))?;
-            // Only `range(start, end)`: no `while`, so every loop has a count the compiler can see.
+            // Only `range(start, end)`: no `while`, so every loop has a count the compiler can see;
+            // `break` ends one early.
             if self.peek() != Some(&Token::Ident("range".to_string())) {
                 return Err(format!("for needs range(start, end), found {}", describe(self.peek())));
             }
@@ -288,6 +293,13 @@ impl Parser {
             let body = self.parse_block()?;
             return Ok(StmtKind::For { var, start, end, body });
         }
+        self.parse_line_stmt()
+    }
+
+    /// A statement that fits on one line. Kept out of `parse_stmt_kind`, which recurses once per
+    /// nested block, so that function's stack frame stays small enough for `MAX_DEPTH` blocks.
+    #[inline(never)]
+    fn parse_line_stmt(&mut self) -> Result<StmtKind, String> {
         if self.peek() == Some(&Token::Keyword("let".to_string())) {
             self.pos += 1;
             let name = self.expect_ident()?;
@@ -301,6 +313,19 @@ impl Parser {
             let value = self.parse_expr()?;
             self.expect(Token::Newline)?;
             return Ok(StmtKind::Let { name, ty, value });
+        }
+        if self.peek() == Some(&Token::Keyword("break".to_string())) {
+            self.pos += 1;
+            self.expect(Token::Newline)?;
+            return Ok(StmtKind::Break);
+        }
+        // `name =` starts an assignment; `==` is a Compare token, so it can't be mistaken for one.
+        if let (Some(Token::Ident(name)), Some(Token::Symbol('='))) = (self.peek(), self.tokens.get(self.pos + 1)) {
+            let name = name.clone();
+            self.pos += 2;
+            let value = self.parse_expr()?;
+            self.expect(Token::Newline)?;
+            return Ok(StmtKind::Assign { name, value });
         }
         if self.peek() == Some(&Token::Keyword("return".to_string())) {
             self.pos += 1;

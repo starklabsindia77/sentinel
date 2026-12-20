@@ -1,0 +1,9 @@
+# A key never changes once a name holds it: swapping one key for another is rejected,
+# even when both are the same kind.
+# reject: line 8: 'a' holds a File key, and a key can never be reassigned: make a new let for the other key instead
+
+fn main(warden: Warden) -> Int uses File:
+    let a = file_key(warden)
+    let b = file_key(warden)
+    a = b
+    return 0

@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+/// How each name in a function was made, so an assignment to one that can't be assigned says why.
+type Kinds = HashMap<String, &'static str>;
+
 use crate::parser::{Expr, Function, Record, Stmt, StmtKind};
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -184,7 +187,9 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
     }
 
     let mut scope: HashMap<String, Type> = HashMap::new();
+    let mut kinds = Kinds::new();
     for param in &function.params {
+        kinds.insert(param.name.clone(), "a parameter");
         let ty = table.ty(&param.ty).map_err(at)?;
         if ty == Type::Warden && function.name != "main" {
             return Err(at(format!(
@@ -214,7 +219,7 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
     }
 
     let mut declared = scope.clone();
-    let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &uses, table)?;
+    let always_returns = check_block(&function.body, return_type, scope.clone(), &mut declared, &mut kinds, false, &uses, table)?;
     if return_type.is_some() && !always_returns {
         return Err(at(format!(
             "function '{}' declares a return type but not every path returns: end it with a return",
@@ -227,12 +232,16 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
 
 /// Checks a block and reports whether every path through it returns.
 /// `scope` is what this block can see (a `let` inside an if branch ends with the branch);
-/// `declared` is every name in the function with its type, since wasm locals are function-wide and can't repeat.
+/// `declared` is every name in the function with its type, since wasm locals are function-wide and can't repeat;
+/// `kinds` says how each was made. `in_loop` is whether a `break` here has a loop to leave.
+#[allow(clippy::too_many_arguments)]
 fn check_block(
     body: &[Stmt],
     return_type: Option<Type>,
     mut scope: HashMap<String, Type>,
     declared: &mut HashMap<String, Type>,
+    kinds: &mut Kinds,
+    in_loop: bool,
     uses: &[Type],
     table: &Table,
 ) -> Result<bool, String> {
@@ -255,7 +264,34 @@ fn check_block(
                 if declared.insert(name.clone(), found).is_some() {
                     return Err(at(format!("'{}' is already declared", name)));
                 }
+                kinds.insert(name.clone(), "let");
                 scope.insert(name.clone(), found);
+            }
+            StmtKind::Assign { name, value } => {
+                let Some(&ty) = scope.get(name) else {
+                    return Err(at(format!("unknown name '{name}': declare it first with let {name} = ..., then assign with {name} = ...")));
+                };
+                // Checked before anything else: a variable holding a key keeps that one key for good.
+                if ty.is_key() || ty == Type::Warden {
+                    return Err(at(format!(
+                        "'{name}' holds a {ty:?} key, and a key can never be reassigned: make a new let for the other key instead"
+                    )));
+                }
+                let kind = kinds.get(name).copied().unwrap_or("let");
+                if kind != "let" {
+                    return Err(at(format!(
+                        "'{name}' is {kind}, which cannot be assigned: only a name made with let can; copy it first with let new_{name} = {name}"
+                    )));
+                }
+                let found = type_with(value, Some(ty), &scope, uses, table).map_err(at)?;
+                if found != ty {
+                    return Err(at(format!("'{name}' was declared {ty:?}, so {name} = ... needs {ty:?}, found {found:?}")));
+                }
+            }
+            StmtKind::Break => {
+                if !in_loop {
+                    return Err(at("break is only allowed inside a for loop".to_string()));
+                }
             }
             StmtKind::Return(expr) => {
                 let found = type_with(expr, return_type, &scope, uses, table).map_err(at)?;
@@ -278,8 +314,8 @@ fn check_block(
                 if found != Type::Bool {
                     return Err(at(format!("if condition must be Bool, found {:?} (compare it, e.g. x > 0)", found)));
                 }
-                let then_returns = check_block(then_body, return_type, scope.clone(), declared, uses, table)?;
-                let else_returns = check_block(else_body, return_type, scope.clone(), declared, uses, table)?;
+                let then_returns = check_block(then_body, return_type, scope.clone(), declared, kinds, in_loop, uses, table)?;
+                let else_returns = check_block(else_body, return_type, scope.clone(), declared, kinds, in_loop, uses, table)?;
                 if then_returns && else_returns {
                     always_returns = true;
                 }
@@ -294,9 +330,10 @@ fn check_block(
                     if declared.insert(name.clone(), ty).is_some() {
                         return Err(at(format!("'{}' is already declared", name)));
                     }
+                    kinds.insert(name.clone(), "a match arm's name");
                     let mut arm_scope = scope.clone();
                     arm_scope.insert(name.clone(), ty);
-                    check_block(body, return_type, arm_scope, declared, uses, table)
+                    check_block(body, return_type, arm_scope, declared, kinds, in_loop, uses, table)
                 };
                 let ok_returns = arm(ok_name, payload, ok_body)?;
                 let err_returns = arm(err_name, Type::Text, err_body)?;
@@ -315,10 +352,12 @@ fn check_block(
                 if declared.insert(var.clone(), Type::Int).is_some() {
                     return Err(at(format!("'{}' is already declared", var)));
                 }
+                // Codegen counts on the pass count being fixed at entry, so the counter is never assigned.
+                kinds.insert(var.clone(), "a loop counter");
                 let mut loop_scope = scope.clone();
                 loop_scope.insert(var.clone(), Type::Int);
                 // The body may run zero times, so a return inside it never covers every path.
-                check_block(body, return_type, loop_scope, declared, uses, table)?;
+                check_block(body, return_type, loop_scope, declared, kinds, true, uses, table)?;
             }
             StmtKind::Expr(expr) => match expr {
                 Expr::Call { name, args } => {

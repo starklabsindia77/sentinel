@@ -1,6 +1,12 @@
-# The standard library: abs, min, max, clamp, contains and contains_text need no key;
-# read_or(file, fallback) uses File, so its callers must list File too.
+# The standard library: abs, min, max, clamp, contains, contains_text, sum, index_of,
+# repeat_text and join need no key; read_or(file, fallback) uses File, so its callers must list File too.
 # expect: main() = 12
+# expect: total() = 60
+# expect: where(30) = 2
+# expect: where(99) = -1
+# expect: stars(3) = 3
+# expect: stars(-2) = 0
+# prints: a, b, c
 # expect: score(-40) = 0
 # expect: score(250) = 100
 # allow-file: notes.txt
@@ -9,7 +15,17 @@
 fn score(n: Int) -> Int:
     return clamp(n, 0, 100)
 
+fn total() -> Int:
+    return sum([10, 20, 30])
+
+fn where(n: Int) -> Int:
+    return index_of([10, 20, 30], n)
+
+fn stars(n: Int) -> Int:
+    return len(repeat_text("*", n))
+
 fn main(warden: Warden) -> Int uses File:
+    print(join(["a", "b", "c"], ", "))
     let notes = read_or(file_key(warden), "examples/notes.txt", "missing")
     if contains_text(["a", "b"], "c"):
         return 0

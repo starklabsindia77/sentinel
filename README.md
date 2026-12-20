@@ -10,7 +10,7 @@ Sentinel is a small, statically typed language with Python-style indentation. It
 
 Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.
 
-> Status: early research prototype. Functions, `Int`, `Bool`, `Text`, `Result`, `let`, `if`/`else`, `match` and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
+> Status: early research prototype. Functions, `Int`, `Bool`, `Text`, `Result`, `let` and assignment, `if`/`else`, `match`, `for` loops with `break`, and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ## Install
 
@@ -175,7 +175,7 @@ Every `examples/*.sen` is also a test: its header comments say what it should re
 `cargo test` also tries to break the compiler and the keys:
 
 - **Stress tests:** seeded, reproducible mutations of the examples (byte flips, broken indentation, huge numbers, deep nesting). The compiler must end every input with a result or an error, never a panic or a hang.
-- **Key-bypass tests:** programs that try to forge a key from an `Int`, smuggle one through `let`, `Result` or calls, or use `Warden` outside `main`. Every attempt must be rejected by the type checker or refused by the host.
+- **Key-bypass tests:** programs that try to forge a key from an `Int`, smuggle one through `let`, `Result` or calls, swap or overwrite one by assignment, or use `Warden` outside `main`. Every attempt must be rejected by the type checker or refused by the host.
 - **Host boundary tests:** bad handles, bad Text pointers and lengths, and oversized allocations must give clean errors.
 
 The project hasn't had an outside security review yet. Treat it as a research prototype, not a sandbox to rely on. [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) covers what the keys guarantee, what they don't, what you have to trust, and how to report a vulnerability.
@@ -218,10 +218,10 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 
 ## Not built yet
 
-- Assignment, `break`, and changing a list or record after it is made (`for` loops, lists and records exist)
+- Changing a list or record after it is made: append, item update, field update (a `let` can be given a whole new value with `name = value`)
 - Network access (the host refuses every Net key; there is no `--allow-net`). When it comes, a Net key will be scoped to the hosts the operator allows, the way a File key is scoped to paths
 - Narrowing a File key to fewer paths than the host allows (every File key in a run covers all of them)
-- A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `read_or`)
+- A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `sum`, `index_of`, `repeat_text`, `join`, `read_or`)
 - Freeing the scratch memory of a call that returns Text, a List, a Result or a record before an enclosing loop pass or Int-returning call ends (those free theirs)
 - A check that `/` can't be given zero (plain `/` still traps; the built-in `div(a, b)` returns a `Result` instead)
 

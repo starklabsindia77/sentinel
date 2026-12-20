@@ -1,0 +1,6 @@
+# A parameter can't be assigned; copy it into a let first.
+# reject: line 5: 'n' is a parameter, which cannot be assigned: only a name made with let can; copy it first with let new_n = n
+
+fn twice(n: Int) -> Int:
+    n = n * 2
+    return n

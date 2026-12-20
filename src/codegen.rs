@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::parser::{Expr, Function, Record, Stmt, StmtKind};
 
@@ -23,10 +23,12 @@ const BUILTINS: [(&str, &str, &str); 9] = [
 /// 12-byte cell `[tag: i32][payload: 8 bytes]`, tag 0 for ok and 1 for err (payload is Text).
 /// A List is a pointer to `[len: i32][item: 8 bytes]...`; i32 items (Bool, Text) are widened to i64.
 /// A record is laid out like a List of its fields, in order; field offsets are known when compiling.
-// Memory is a bump allocator, freed by resetting `$rt.heap` to a mark. Nothing can be assigned
-// or mutated after it is built, so a value made during a call or a loop pass can only escape
-// through the call's result. A call whose result holds no pointer (see `frees`), and every pass
-// of a `for` loop, therefore give back everything they allocated when they end.
+// Memory is a bump allocator, freed by resetting `$rt.heap` to a mark. Nothing is mutated after it
+// is built, and assignment only targets a function's own locals, so a value made during a call can
+// only escape through the call's result, and one made during a loop pass only through the pass
+// assigning it to a name declared outside the loop. A call whose result holds no pointer (see
+// `frees`), and every pass of a `for` loop that assigns no pointer outward (see `assigns_outward`),
+// therefore give back everything they allocated when they end.
 // shortcut: a call returning Text, a List, a Result or a record keeps its scratch memory until an
 // enclosing loop pass or Int-returning caller ends; copy the result out if that ever matters.
 const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (result i32) (local $p i32)
@@ -263,6 +265,49 @@ struct Cx<'a> {
     data: &'a mut Vec<u8>,
     /// Whether this function resets the heap to its entry mark when it returns.
     frees: bool,
+    /// The `for` loops around the code being emitted, innermost last: each one's counter name
+    /// (its labels and locals are named after it) and whether it resets the heap after a pass.
+    loops: Vec<(String, bool)>,
+}
+
+/// Whether a loop body assigns a pointer value (Text, List, Result or record) to a name declared
+/// outside the body. Such a value must outlive the pass that made it, so that loop must not reset
+/// the heap after each pass: the reset would free memory the name still points to.
+// Skipping the reset was chosen over copying the value out at the end of each pass: it is the
+// smallest change that is safe for every type (a copy would have to deep-copy Lists of Text and
+// records), and the fuel and memory limits still bound how much a long loop can keep.
+// shortcut: such a loop keeps every pass's scratch memory until the enclosing pass or call frees
+// it, so `acc = acc + t` over n passes holds O(n^2) bytes; copy out if that ever matters.
+fn assigns_outward(body: &[Stmt], cx: &Cx) -> bool {
+    fn walk<'a>(stmts: &'a [Stmt], inside: &mut HashSet<&'a str>, assigned: &mut Vec<&'a str>) {
+        for stmt in stmts {
+            match &stmt.kind {
+                StmtKind::Let { name, .. } => {
+                    inside.insert(name);
+                }
+                StmtKind::Assign { name, .. } => assigned.push(name),
+                StmtKind::If { then_body, else_body, .. } => {
+                    walk(then_body, inside, assigned);
+                    walk(else_body, inside, assigned);
+                }
+                StmtKind::Match { ok_name, ok_body, err_name, err_body, .. } => {
+                    inside.extend([ok_name.as_str(), err_name.as_str()]);
+                    walk(ok_body, inside, assigned);
+                    walk(err_body, inside, assigned);
+                }
+                StmtKind::For { var, body, .. } => {
+                    inside.insert(var);
+                    walk(body, inside, assigned);
+                }
+                StmtKind::Return(_) | StmtKind::Expr(_) | StmtKind::Break => {}
+            }
+        }
+    }
+    let (mut inside, mut assigned) = (HashSet::new(), Vec::new());
+    walk(body, &mut inside, &mut assigned);
+    // Names are unique in a function, so "not declared in the body" means "declared outside it".
+    // Every other type is a pointer: keys and the Warden are never assigned (the type checker says so).
+    assigned.iter().any(|name| !inside.contains(name) && !matches!(cx.locals[*name].as_str(), "Int" | "Bool"))
 }
 
 /// A function frees its memory on return unless its result could point into that memory.
@@ -291,12 +336,14 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
         let export = function.name == entry;
-        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function) })?);
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function), loops: Vec::new() })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
     module.push_str(&format!("  (global $rt.heap (mut i32) (i32.const {}))\n", data.len()));
-    if !data.is_empty() {
+    // Fresh memory is all zeros, so data that is only zeros (like the std's "" literals) needs no
+    // segment; a segment also costs fuel when the module is instantiated, before `main` runs.
+    if data.iter().any(|&b| b != 0) {
         let bytes: String = data.iter().map(|b| format!("\\{:02x}", b)).collect();
         module.push_str(&format!("  (data (i32.const 0) \"{bytes}\")\n"));
     }
@@ -391,6 +438,18 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 emit_expr(value, cx, out)?;
                 out.push_str(&format!("local.set ${}\n    ", name));
             }
+            StmtKind::Assign { name, value } => {
+                emit_expr(value, cx, out)?;
+                out.push_str(&format!("local.set ${name}\n    "));
+            }
+            StmtKind::Break => {
+                // The type checker allows break only inside a loop.
+                let (var, resets) = cx.loops.last().cloned().ok_or("break outside a loop")?;
+                if resets {
+                    out.push_str(&format!("local.get ${var}.mark\n    global.set $rt.heap\n    "));
+                }
+                out.push_str(&format!("br ${var}.exit\n    "));
+            }
             StmtKind::Return(expr) => {
                 emit_expr(expr, cx, out)?;
                 if cx.frees {
@@ -430,11 +489,18 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 out.push_str(&format!("local.set ${var}\n    "));
                 emit_expr(end, cx, out)?;
                 out.push_str(&format!(
-                    "local.set ${end_local}\n    global.get $rt.heap\n    local.set ${mark}\n    block\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
+                    "local.set ${end_local}\n    global.get $rt.heap\n    local.set ${mark}\n    block ${var}.exit\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
                 ));
+                let resets = !assigns_outward(body, cx);
+                cx.loops.push((var.clone(), resets));
                 emit_block(body, cx, locals, out)?;
-                // A pass's values die with it (a `return` inside the pass leaves before this point).
-                out.push_str(&format!("local.get ${mark}\n    global.set $rt.heap\n    local.get ${var}\n    i64.const 1\n    i64.add\n    local.set ${var}\n    br 0\n    end\n    end\n    "));
+                cx.loops.pop();
+                // A pass's values die with it, unless one was assigned outward (a `return` inside
+                // the pass leaves before this point, and a `break` resets before it leaves).
+                if resets {
+                    out.push_str(&format!("local.get ${mark}\n    global.set $rt.heap\n    "));
+                }
+                out.push_str(&format!("local.get ${var}\n    i64.const 1\n    i64.add\n    local.set ${var}\n    br 0\n    end\n    end\n    "));
             }
             StmtKind::Expr(expr) => {
                 emit_expr(expr, cx, out)?;

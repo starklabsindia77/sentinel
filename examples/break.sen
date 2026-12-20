@@ -1,0 +1,25 @@
+# `break` leaves the innermost for loop at once. It is only allowed inside a for loop.
+# There is no `while`: a for loop with a large range and a break does the same job, and
+# every loop still has a bound the program states up front.
+# expect: first_over(10) = 4
+# expect: first_over(10000) = -1
+# expect: pairs() = 6
+
+# The first n whose square is above limit, or -1 if none below 100 is.
+fn first_over(limit: Int) -> Int:
+    let found = 0 - 1
+    for n in range(0, 100):
+        if n * n > limit:
+            found = n
+            break
+    return found
+
+# break leaves only the inner loop: each outer pass counts j = 0, 1, 2 and stops at 3.
+fn pairs() -> Int:
+    let count = 0
+    for i in range(0, 2):
+        for j in range(0, 10):
+            if j == 3:
+                break
+            count = count + 1
+    return count

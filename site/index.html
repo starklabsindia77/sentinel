@@ -70,7 +70,7 @@
     <div class="card"><b>You're building an AI agent</b><span>Let the model write a tool, then run it with one folder and a time budget. If the tool misbehaves, the call is refused, and the error goes back to the model to fix.</span></div>
     <div class="card"><b>You want plugins in your app</b><span>Let others extend your product. Each plugin's signature shows exactly what it touches, so you can review it in seconds.</span></div>
     <div class="card"><b>Your users write scripts</b><span>Formulas, rules, automations. Users can customise your product, but they can't break it or snoop on other data.</span></div>
-    <div class="card"><b>You review code</b><span>Without <code>uses Net</code> in its signature, a function can't even compile if it calls the network. Nothing is hidden in the details.</span></div>
+    <div class="card"><b>You review code</b><span>Without <code>uses Net</code> in its signature, a function can't even compile if it calls the network.</span></div>
   </div>
 
   <h2 id="python">Run a plugin from Python</h2>
@@ -86,10 +86,10 @@ print(result.value, result.output)</code></pre>
     <div class="card"><b>No other files</b><span>Paths are checked against what you allowed. <code>..</code> and symlink tricks don't escape.</span></div>
     <div class="card"><b>No runaway loops</b><span>A step budget stops code that never ends, at the same point every time.</span></div>
     <div class="card"><b>No memory or output floods</b><span>Memory and printed output are capped for each call.</span></div>
-    <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox. Nothing survives to the next one.</span></div>
+    <div class="card"><b>No leftovers</b><span>Each call starts in a fresh sandbox., so nothing carries over to the next one.</span></div>
     <div class="card"><b>No forged keys</b><span>Access comes only from your app. Code can't invent it, and your Python never holds it.</span></div>
   </div>
-  <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first gets anywhere. The Python package builds from the repo today and will be on PyPI soon.</p>
+  <p class="note">The repo's <a href="https://github.com/starklabsindia77/sentinel/blob/main/python/examples/agent_plugin.py">agent example</a> runs five plugins a model might write. One is well behaved; the others phone home, read a secret file, loop forever or don't compile. Only the first one runs; the other four are refused or stopped. The Python package builds from the repo today and will be on PyPI soon.</p>
 
   <h2 id="keys">The code says what it touches</h2>
   <p>Access works through <strong>keys</strong>. Each function lists the keys it uses, the compiler checks every call against that list, and only the host can hand keys out.</p>
@@ -108,7 +108,7 @@ print(result.value, result.output)</code></pre>
 
   <h2 id="ai">Built for AI to write</h2>
   <div class="grid">
-    <div class="card"><b>Plain syntax</b><span>Python-style indentation, static types, one obvious way to do things. Little for a model to get wrong.</span></div>
+    <div class="card"><b>Plain syntax</b><span>Python-style indentation, static types, and one obvious way to do things, so there's little for a model to get wrong.</span></div>
     <div class="card"><b>Errors that teach</b><span>Each error names the rule broken and says how to fix it, so a model can repair its code from the message alone.</span></div>
     <div class="card"><b>Measured, not claimed</b><span>A built-in test of 22 tasks checks how often models write correct Sentinel on the first try. Results will be published here.</span></div>
   </div>

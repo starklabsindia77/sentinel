@@ -903,6 +903,24 @@ mod tests {
     }
 
     #[test]
+    fn loops_and_int_calls_free_their_memory() {
+        let tight = || {
+            let mut host = Host::default();
+            host.max_memory = 1 << 20;
+            host
+        };
+        // 100k passes of ~90 bytes each is ~9 MB in all, far past 1 MiB unless each pass is freed.
+        let looped = "fn main() -> Int:\n    for i in range(0, 100000):\n        let t = \"pass \" + \"of a loop that builds Text \" + \"each time\"\n    return 0\n";
+        assert_eq!(compile_and_run_with(looped, "main", &[], tight()), Ok(0));
+        // An Int-returning call frees its Text when it returns: 8000 calls of ~200 bytes, outside any loop.
+        let called = "fn size() -> Int:\n    let t = \"some Text that is dropped as soon as \" + \"this call returns, so a deep recursion that calls it \" + \"at every level does not keep it\"\n    return len(t)\n\nfn walk(n: Int) -> Int:\n    let k = size()\n    if n == 0:\n        return k\n    return walk(n - 1)\n\nfn main() -> Int:\n    return walk(8000)\n";
+        assert_eq!(compile_and_run_with(called, "main", &[], tight()), Ok(121));
+        // A Text that escapes through a result, or that a later pass reads, is never freed early.
+        let kept = "fn word(i: Int) -> Text:\n    let a = \"ab\" + \"cd\"\n    return a + \"ef\"\n\nfn main() -> Int:\n    let first = word(0)\n    for i in range(0, 1000):\n        let w = word(i)\n        if w != first:\n            return 1\n    if first == \"abcdef\":\n        return 0\n    return 2\n";
+        assert_eq!(compile_and_run_with(kept, "main", &[], tight()), Ok(0));
+    }
+
+    #[test]
     fn cli_rejects_bad_args_and_bad_programs() {
         assert!(cli(&args(&[])).unwrap_err().starts_with("usage:"));
         assert!(cli(&args(&["run", "a.sen", "--allow-net", "x"])).unwrap_err().starts_with("usage:"));

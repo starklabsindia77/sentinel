@@ -1,0 +1,13 @@
+# Two million passes build about 180 MB of Text in all, more than the 128 MiB memory limit.
+# Each pass's Text dies with the pass, and label's dies when it returns, so memory stays flat.
+# expect: main() = 0
+
+fn label(i: Int) -> Int:
+    let t = "item " + "number " + "of a long loop"
+    return len(t)
+
+fn main() -> Int:
+    for i in range(0, 2000000):
+        let line = "pass " + "of a long loop that builds Text " + "every time"
+        label(i)
+    return 0

@@ -38,6 +38,37 @@ fn contains_text(xs: List(Text), t: Text) -> Bool:
             return true
     return false
 
+fn sum(xs: List(Int)) -> Int:
+    let total = 0
+    for i in range(0, len(xs)):
+        total = total + xs[i]
+    return total
+
+# The place of the first n in xs, or -1 if xs has none.
+fn index_of(xs: List(Int), n: Int) -> Int:
+    let found = 0 - 1
+    for i in range(0, len(xs)):
+        if xs[i] == n:
+            found = i
+            break
+    return found
+
+# t written n times in a row; "" when n is 0 or less.
+fn repeat_text(t: Text, n: Int) -> Text:
+    let out = ""
+    for i in range(0, n):
+        out = out + t
+    return out
+
+# The items of xs with sep between each pair, like join(["a", "b"], ", ") = "a, b".
+fn join(xs: List(Text), sep: Text) -> Text:
+    let out = ""
+    for i in range(0, len(xs)):
+        if i > 0:
+            out = out + sep
+        out = out + xs[i]
+    return out
+
 # The one helper that uses a key: it says so, and so must every caller.
 fn read_or(file: File, fallback: Text) -> Text uses File:
     match read(file):

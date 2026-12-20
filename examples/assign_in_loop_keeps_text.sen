@@ -1,0 +1,35 @@
+# A Text built inside a loop and assigned to a name from outside it stays valid after the loop.
+# Each pass of a for loop normally gives back the memory it used; a loop that assigns a Text, List,
+# Result or record outward keeps it instead, or `last` would point at memory reused by `other`.
+# expect: main() = 1
+# expect: nested() = 1
+# expect: keeps_list() = 30
+
+fn main() -> Int:
+    let last = "start"
+    for i in range(0, 3):
+        last = "item" + "!"
+    let other = "zzzz" + "zzzz"
+    if last == "item!":
+        return 1
+    return 0
+
+# `line` belongs to the outer pass, so only the inner loop keeps its memory.
+fn nested() -> Int:
+    let kept = ""
+    for i in range(0, 2):
+        let line = ""
+        for j in range(0, 3):
+            line = line + "ab"
+        kept = line
+    let other = "zzzzzzzzzzzz" + "zzzzzzzzzzzz"
+    if kept == "ababab":
+        return 1
+    return 0
+
+fn keeps_list() -> Int:
+    let xs = [0]
+    for i in range(1, 4):
+        xs = [i * 10, i]
+    let other = [7, 7, 7, 7]
+    return xs[0]

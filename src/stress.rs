@@ -26,7 +26,7 @@ const SPLICES: &[&str] = &[
     "len(", ":", "->", "(", ")", ",", "+", "-", "*", "/", "==", "<=", "\"", "\"text\"", "#", "\t", "   ",
     "        ", "\n", "\n    ", "0", "-1", "9223372036854775807", "9223372036854775808",
     "99999999999999999999999", "Result(Int)", "Result(Result(Text))", "Bool", "Text", "Int", "true", "\u{0}",
-    "é", "\r\n",
+    "é", "\r\n", "break", "x = ", "for i in range(0, 3):",
 ];
 
 fn mutate(src: &str, rng: &mut Rng) -> String {
@@ -212,6 +212,17 @@ fn key_bypass_attempts_are_rejected() {
         // a key made or used inside a loop body still needs uses; a loop counter is never a key
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    for i in range(0, 2):\n        let f = file_key(warden)\n    return 0\n".into()),
         ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i)\n    return 0\n")),
+        // assignment can never move, swap or forge a key: a name holding a key keeps that key
+        ("key can never be reassigned", "fn main(warden: Warden) -> Int uses File, Clock:\n    let c = clock_key(warden)\n    c = file_key(warden)\n    return now(c)\n".into()),
+        ("key can never be reassigned", "fn main(warden: Warden) -> Int uses File, Net:\n    let a = file_key(warden)\n    let b = net_key(warden)\n    let t = a\n    a = b\n    b = t\n    return 0\n".into()),
+        ("key can never be reassigned", "fn h(f: File) -> Int uses File:\n    f = f\n    return 0\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("Warden key, and a key can never be reassigned", "fn main(warden: Warden) -> Int:\n    warden = warden\n    return 0\n".into()),
+        ("key can never be reassigned", format!("{main_file}    let f = file_key(warden)\n    for i in range(0, 2):\n        f = file_key(warden)\n    return 0\n")),
+        ("needs Int, found File", format!("{main_file}    let n = 0\n    n = file_key(warden)\n    return n\n")),
+        ("needs Text, found Clock", "fn main(warden: Warden) -> Int uses Clock:\n    let t = \"x\"\n    t = clock_key(warden)\n    return 0\n".into()),
+        ("ok(...) can hold Int, Bool or Text", format!("{main_file}    let r = ok(1)\n    r = ok(file_key(warden))\n    return 0\n")),
+        ("needs the File key", "fn main(warden: Warden) -> Int:\n    let n = 0\n    n = len(read_or(file_key(warden), \"x\"))\n    return n\n".into()),
+        ("unknown name 'f'", format!("{main_file}    f = file_key(warden)\n    return 0\n")),
         // passes the type checker; the host still refuses Net
         ("grants no Net access", "fn main(warden: Warden) -> Int uses Net:\n    return fetch(net_key(warden))\n".into()),
     ];

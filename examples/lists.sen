@@ -25,7 +25,7 @@ fn find_pear() -> Int:
 fn find_kiwi() -> Int:
     return find("kiwi")
 
-# No assignment yet, so a running total uses recursion.
+# A running total can also use recursion; the standard library's sum(xs) uses a loop.
 fn sum_from(xs: List(Int), i: Int) -> Int:
     if i >= len(xs):
         return 0

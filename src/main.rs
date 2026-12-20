@@ -974,6 +974,33 @@ mod tests {
     }
 
     #[test]
+    fn code_that_takes_no_memory_skips_the_heap_mark() {
+        let heap = |src: &str, name: &str| {
+            let wat = super::compile(src, name).unwrap();
+            let start = wat.find(&format!("(func ${name} ")).unwrap();
+            let body = &wat[start..];
+            body[..body[1..].find("\n  (func ").map_or(body.len(), |end| end + 1)].matches("$rt.heap").count()
+        };
+        // Int-only code, and calls to functions that free what they take, never touch the mark.
+        let fib = "fn fib(n: Int) -> Int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n";
+        assert_eq!(heap(fib, "fib"), 0);
+        let counted = "fn size(t: Text) -> Int:\n    return len(t + t)\n\nfn f() -> Int:\n    let total = 0\n    for i in range(0, 10):\n        for j in range(0, 10):\n            total = total + size(\"ab\")\n    return total\n";
+        assert_eq!(heap(counted, "f"), 0);
+        assert_eq!(compile_and_run(counted, "f", &[]), Ok(400));
+        // `size` takes memory for its join, so it still saves and restores the mark.
+        assert!(heap(counted, "size") > 0);
+        // A loop that builds Text resets the mark after every pass, and a call returning Text takes memory.
+        let built = "fn f() -> Int:\n    for i in range(0, 10):\n        let t = \"a\" + \"b\"\n    return 0\n";
+        assert!(heap(built, "f") > 0);
+        let word = "fn word() -> Text:\n    return \"ab\"\n\nfn f() -> Int:\n    for i in range(0, 10):\n        let t = word()\n    return 0\n";
+        assert!(heap(word, "f") > 0);
+        // So do loops that make a list, a record, a Result, or call read.
+        for take in ["let xs = [i]", "let r = div(i, 2)", "let r = ok(i)"] {
+            assert!(heap(&format!("fn f() -> Int:\n    for i in range(0, 10):\n        {take}\n    return 0\n"), "f") > 0, "{take}");
+        }
+    }
+
+    #[test]
     fn div_returns_err_instead_of_trapping() {
         // Returns the quotient, or 1000 + the length of the err message.
         let src = "fn f(a: Int, b: Int) -> Int:\n    match div(a, b):\n        ok(q):\n            return q\n        err(e):\n            return 1000 + len(e)\n";

@@ -303,6 +303,38 @@ fn assigns_outward(body: &[Stmt], cx: &Cx) -> bool {
     assigned.iter().any(|name| !inside.contains(name) && !matches!(cx.locals[*name].as_str(), "Int" | "Bool"))
 }
 
+/// Whether evaluating `expr` can leave memory taken from the heap (see `$rt.alloc`). A call to a
+/// function that `frees` gives back all it took before it returns, so it takes nothing.
+fn allocates(expr: &Expr, cx: &Cx) -> bool {
+    match expr {
+        Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
+        Expr::List(_) => true,
+        Expr::Binary { op, left, right } => (*op == '+' && expr_wasm_type(left, cx) == "i32") || allocates(left, cx) || allocates(right, cx),
+        Expr::Compare { left, right, .. } | Expr::Index { list: left, index: right } => allocates(left, cx) || allocates(right, cx),
+        Expr::Field { value, .. } => allocates(value, cx),
+        Expr::Call { name, args } => {
+            let takes = match cx.functions.iter().find(|f| &f.name == name) {
+                Some(f) => !frees(f),
+                // the host copies what `read` returns into fresh memory; records, Results and
+                // div's Result are new cells; len and the other imports take nothing
+                None => !matches!(name.as_str(), "len" | "fetch" | "now" | "roll" | "file_key" | "net_key" | "clock_key" | "random_key" | "print"),
+            };
+            takes || args.iter().any(|arg| allocates(arg, cx))
+        }
+    }
+}
+
+/// Whether running `stmts` can leave memory taken from the heap.
+fn block_allocates(stmts: &[Stmt], cx: &Cx) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } | StmtKind::Return(value) | StmtKind::Expr(value) => allocates(value, cx),
+        StmtKind::If { cond, then_body, else_body } => allocates(cond, cx) || block_allocates(then_body, cx) || block_allocates(else_body, cx),
+        StmtKind::Match { value, ok_body, err_body, .. } => allocates(value, cx) || block_allocates(ok_body, cx) || block_allocates(err_body, cx),
+        StmtKind::For { start, end, body, .. } => allocates(start, cx) || allocates(end, cx) || block_allocates(body, cx),
+        StmtKind::Break => false,
+    })
+}
+
 /// A function frees its memory on return unless its result could point into that memory.
 fn frees(function: &Function) -> bool {
     function.return_type.as_deref().is_none_or(|ty| matches!(ty, "Int" | "Bool" | "File" | "Net" | "Clock" | "Random"))
@@ -490,7 +522,9 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
         let export = function.name == entry;
-        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: frees(function), loops: Vec::new(), name: &function.name, at: None, facts: facts(function), bounded: Vec::new() })?);
+        // A function that frees saves the heap mark on entry and writes it back on return,
+        // unless nothing in it can take memory, so there is nothing to give back.
+        funcs.push_str(&emit_function(function, export, &mut Cx { functions, records, locals, data: &mut data, frees: false, loops: Vec::new(), name: &function.name, at: None, facts: facts(function), bounded: Vec::new() })?);
     }
     let pages = data.len() / 65536 + 1;
     module.push_str(&format!("  (memory (export \"rt.memory\") {pages})\n"));
@@ -510,6 +544,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
 }
 
 fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<String, String> {
+    cx.frees = frees(function) && block_allocates(&function.body, cx);
     let mut params = String::new();
     let mut locals = String::new();
     let mut body = String::new();
@@ -652,14 +687,21 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 // counter, so the pass count is fixed at entry. `i < end` before `+ 1` means no overflow.
                 let end_local = format!("{var}.end");
                 let mark = format!("{var}.mark");
+                // A pass's values die with it, unless one was assigned outward (a `return` inside
+                // the pass leaves before the reset, and a `break` resets before it leaves); a body
+                // that can't take memory has nothing to give back.
+                let resets = !assigns_outward(body, cx) && block_allocates(body, cx);
                 locals.push_str(&format!(" (local ${var} i64) (local ${end_local} i64) (local ${mark} i32)"));
                 emit_expr(start, cx, out)?;
                 out.push_str(&format!("local.set ${var}\n    "));
                 emit_expr(end, cx, out)?;
+                out.push_str(&format!("local.set ${end_local}\n    "));
+                if resets {
+                    out.push_str(&format!("global.get $rt.heap\n    local.set ${mark}\n    "));
+                }
                 out.push_str(&format!(
-                    "local.set ${end_local}\n    global.get $rt.heap\n    local.set ${mark}\n    block ${var}.exit\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
+                    "block ${var}.exit\n    loop\n    local.get ${var}\n    local.get ${end_local}\n    i64.ge_s\n    br_if 1\n    "
                 ));
-                let resets = !assigns_outward(body, cx);
                 cx.loops.push((var.clone(), resets));
                 // `for i in range(start, len(xs))`: start >= 0 and i < len(xs) on every pass, as long
                 // as the body never makes xs another list (lists themselves never change length).
@@ -681,8 +723,6 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                     cx.bounded.pop();
                 }
                 cx.loops.pop();
-                // A pass's values die with it, unless one was assigned outward (a `return` inside
-                // the pass leaves before this point, and a `break` resets before it leaves).
                 if resets {
                     out.push_str(&format!("local.get ${mark}\n    global.set $rt.heap\n    "));
                 }

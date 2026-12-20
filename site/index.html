@@ -90,7 +90,7 @@
     <div class="card"><b>No forging</b><span>Keys can be passed down, never invented. The host checks every key at runtime.</span></div>
   </div>
 <pre><code><span class="kw">fn</span> read_note(file: <span class="key">File</span>) -&gt; Result(Text) <span class="kw">uses</span> <span class="key">File</span>:
-    <span class="kw">return</span> read(file)
+    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
 
 <span class="kw">fn</span> main(warden: <span class="key">Warden</span>) -&gt; Int <span class="kw">uses</span> <span class="key">File</span>:
     <span class="kw">match</span> read_note(file_key(warden)):
@@ -103,7 +103,7 @@
 
   <h2 id="grants">Everything is refused by default</h2>
   <p>The person running a program decides what it may touch, on the command line:</p>
-<pre><code>sentinel run notes.sen --allow-file notes.txt   <span class="cm"># may read this one file</span>
+<pre><code>sentinel run notes.sen --allow-file notes.txt   <span class="cm"># may read this file (repeat for more)</span>
 sentinel run game.sen --allow-random            <span class="cm"># may use randomness</span>
 sentinel run timer.sen --allow-clock            <span class="cm"># may read the clock</span></code></pre>
   <p>Without the flag, the same program is refused at runtime: <code>error: runtime: this host grants no File access</code>. Network access is always refused in this version.</p>
@@ -111,7 +111,7 @@ sentinel run timer.sen --allow-clock            <span class="cm"># may read the 
   <h2 id="checker">Caught before it runs</h2>
   <p>A function that uses a key without listing it in <code>uses</code> is rejected by the type checker:</p>
 <pre><code><span class="kw">fn</span> peek(file: <span class="key">File</span>) -&gt; Result(Text):
-    <span class="kw">return</span> read(file)
+    <span class="kw">return</span> read(file, <span class="str">"notes.txt"</span>)
 <span class="cm"># error: line 2: 'read' needs the File key, which this function does not list in uses
 <span class="cm">#        (add uses File after its return type)</span></code></pre>
   <p>So a plugin that secretly tries to reach the network can't even compile unless its signature says <code>uses Net</code>. Anyone reviewing it sees that first.</p>

@@ -10,7 +10,7 @@ fn score(n: Int) -> Int:
     return clamp(n, 0, 100)
 
 fn main(warden: Warden) -> Int uses File:
-    let notes = read_or(file_key(warden), "missing")
+    let notes = read_or(file_key(warden), "examples/notes.txt", "missing")
     if contains_text(["a", "b"], "c"):
         return 0
     if notes != "missing":

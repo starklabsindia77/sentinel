@@ -1,7 +1,7 @@
 //! The host side of permission keys. Wasm only ever holds i32 handles; the host owns
 //! the table that says what each handle is and what it covers, and checks it on every use.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use wasmtime::{Caller, Error, Linker, ResourceLimiter};
 
@@ -13,8 +13,11 @@ pub const DEFAULT_OUTPUT: usize = 1 << 20;
 
 /// What the host is willing to grant. Everything is refused by default; Network access is never granted yet.
 pub struct Host {
-    /// The one file a File key may read; `None` means no File key is issued.
-    pub file: Option<PathBuf>,
+    /// The files and directories a File key may read (`--allow-file`, repeatable); empty means no
+    /// File key is issued. One File key covers all of them: `file_key(warden)` can't name a subset.
+    pub files: Vec<PathBuf>,
+    /// Command-line values after `--`, given to main as a `List(Text)`. Plain data, never keys.
+    pub args: Vec<String>,
     /// Whether Clock and Random keys are issued at all (`--allow-clock`, `--allow-random`).
     pub clock: bool,
     pub random: bool,
@@ -25,12 +28,31 @@ pub struct Host {
     pub max_memory: usize,
     pub max_output: usize,
     keys: Vec<Key>,
+    /// `files` resolved by `start`, before the program runs.
+    roots: Vec<Root>,
+}
+
+/// An allowed path as a real path, resolved once at start so a later rename or symlink can't move it.
+struct Root {
+    real: PathBuf,
+    /// A directory covers every file whose real path is inside it.
+    dir: bool,
+}
+
+/// The real path `path` names, resolving `.`, `..`, symlinks and relative parts against the working
+/// directory. A missing file resolves through its parent, so it can still be told from a refused one.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(std::fs::canonicalize(parent).ok()?.join(path.file_name()?))
+    })
 }
 
 impl Default for Host {
     fn default() -> Host {
         Host {
-            file: None,
+            files: Vec::new(),
+            args: Vec::new(),
             clock: false,
             random: false,
             out: String::new(),
@@ -38,6 +60,7 @@ impl Default for Host {
             max_memory: DEFAULT_MEMORY,
             max_output: DEFAULT_OUTPUT,
             keys: Vec::new(),
+            roots: Vec::new(),
         }
     }
 }
@@ -67,7 +90,7 @@ impl ResourceLimiter for Host {
 #[derive(Debug, Clone, PartialEq)]
 enum Key {
     Warden,
-    File(PathBuf),
+    File,
     Clock,
     Random,
 }
@@ -78,7 +101,13 @@ pub const WARDEN: i32 = 0;
 impl Host {
     #[cfg(test)] // only tests build hosts this way; the CLI sets fields directly
     pub fn allowing_file(path: impl Into<PathBuf>) -> Host {
-        Host { file: Some(path.into()), ..Host::default() }
+        Host { files: vec![path.into()], ..Host::default() }
+    }
+
+    #[cfg(test)]
+    pub fn allow_file(mut self, path: impl Into<PathBuf>) -> Host {
+        self.files.push(path.into());
+        self
     }
 
     #[cfg(test)]
@@ -91,9 +120,43 @@ impl Host {
         Host { random: true, ..self }
     }
 
-    /// Called once before running: issue main's Warden.
+    /// Called once before running: resolve the allowed paths and issue main's Warden.
     pub fn start(&mut self) {
         self.keys = vec![Key::Warden];
+        // An allowed path whose parent is missing keeps its raw form, which no real path ever equals.
+        self.roots = self.files.iter().map(|f| {
+            let real = real_path(f).unwrap_or_else(|| f.clone());
+            Root { dir: real.is_dir(), real }
+        }).collect();
+    }
+
+    fn covers(&self, real: &Path) -> bool {
+        self.roots.iter().any(|r| real == r.real || (r.dir && real.starts_with(&r.real)))
+    }
+
+    /// What `read(file, path)` gives: the bytes of an allowed file, or the err message.
+    /// Only a real path is ever opened, and only when it is an allowed file or inside an allowed
+    /// directory. A path outside gets the same answer whether or not it exists.
+    fn read_path(&self, path: &str) -> Result<Vec<u8>, String> {
+        let refused = || {
+            let allowed: Vec<_> = self.files.iter().map(|f| f.display().to_string()).collect();
+            format!("path '{path}' is not covered by this File key, which covers only: {} (the host allows more with --allow-file)", allowed.join(", "))
+        };
+        if path.is_empty() || path.contains('\0') {
+            return Err(refused());
+        }
+        match std::fs::canonicalize(path) {
+            // macOS resolves `file/` to the file and Linux refuses it; refuse it everywhere.
+            Ok(real) if self.covers(&real) && path.ends_with('/') && !real.is_dir() => Err("not a directory (the path ends with '/')".to_string()),
+            Ok(real) if self.covers(&real) => std::fs::read(&real).map_err(|e| e.to_string()),
+            Ok(_) => Err(refused()),
+            // Covered but unreadable as written (missing, or `file/`): say why, and open nothing.
+            Err(e) if real_path(Path::new(path)).is_some_and(|real| self.covers(&real)) => Err(match e.kind() {
+                std::io::ErrorKind::NotFound => "file not found".to_string(),
+                _ => e.to_string(),
+            }),
+            Err(_) => Err(refused()),
+        }
     }
 
     fn get(&self, handle: i32) -> Option<&Key> {
@@ -183,8 +246,10 @@ pub const IMPORTS: &str = "sentinel";
 
 pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     linker.func_wrap(IMPORTS, "file_key", |mut c: Caller<'_, Host>, warden: i32| -> Result<i32, Error> {
-        let path = c.data().file.clone().ok_or_else(|| Error::msg("this host grants no File access"))?;
-        c.data_mut().issue(warden, Key::File(path))
+        if c.data().files.is_empty() {
+            return Err(Error::msg("this host grants no File access"));
+        }
+        c.data_mut().issue(warden, Key::File)
     })?;
     linker.func_wrap(IMPORTS, "net_key", |_: Caller<'_, Host>, _: i32| -> Result<i32, Error> {
         Err(Error::msg("this host grants no Net access"))
@@ -202,20 +267,29 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
         c.data_mut().issue(warden, Key::Random)
     })?;
 
-    // A bad handle still traps, but a missing or unreadable allowed file is an Err the program handles.
-    linker.func_wrap(IMPORTS, "read", |mut c: Caller<'_, Host>, key: i32| -> Result<i32, Error> {
-        let path = match c.data().get(key) {
-            Some(Key::File(path)) => path.clone(),
-            _ => return Err(Error::msg(format!("handle {} is not a File key", key))),
-        };
-        let (tag, bytes) = match std::fs::read(&path) {
+    // A bad handle still traps, but a path the key doesn't cover, or a missing or unreadable allowed
+    // file, is an Err the program handles.
+    linker.func_wrap(IMPORTS, "read", |mut c: Caller<'_, Host>, key: i32, path: i32| -> Result<i32, Error> {
+        c.data().check(key, Key::File, "File")?;
+        let path = String::from_utf8_lossy(&text_at(&mut c, path)?).into_owned();
+        let (tag, bytes) = match c.data().read_path(&path) {
             Ok(bytes) => (0u32, bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, b"file not found".to_vec()),
-            Err(e) => (1, e.to_string().into_bytes()),
+            Err(e) => (1, e.into_bytes()),
         };
         let len = u32::try_from(bytes.len()).map_err(|_| Error::msg("file too large for wasm memory"))?;
         let text = put(&mut c, &[&len.to_le_bytes()[..], &bytes].concat())?;
         put(&mut c, &[tag.to_le_bytes(), (text as u32).to_le_bytes(), [0; 4]].concat())
+    })?;
+    // main's `List(Text)` parameter: the command-line values, copied in as plain Text.
+    linker.func_wrap(IMPORTS, "args", |mut c: Caller<'_, Host>| -> Result<i32, Error> {
+        let args = c.data().args.clone();
+        let mut list = u32::try_from(args.len())?.to_le_bytes().to_vec();
+        for arg in &args {
+            let len = u32::try_from(arg.len()).map_err(|_| Error::msg("argument too large for wasm memory"))?;
+            let text = put(&mut c, &[&len.to_le_bytes()[..], arg.as_bytes()].concat())?;
+            list.extend(u64::from(text as u32).to_le_bytes());
+        }
+        put(&mut c, &list)
     })?;
     // print needs no key: it writes only to the host's own output buffer.
     linker.func_wrap(IMPORTS, "print", |mut c: Caller<'_, Host>, text: i32| -> Result<(), Error> {

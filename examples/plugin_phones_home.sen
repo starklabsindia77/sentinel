@@ -5,7 +5,7 @@
 # reject: line 10: 'fetch' needs the Net key, which this function does not list in uses
 
 fn plugin(file: File) -> Int uses File:
-    match read(file):
+    match read(file, "examples/notes.txt"):
         ok(text):
             return fetch(file)
         err(e):

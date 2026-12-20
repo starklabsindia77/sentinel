@@ -120,7 +120,8 @@ fn builtin(name: &str) -> Option<Builtin> {
         "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
         // Division the program can handle: a zero divisor or an overflow is an err, not a trap.
         "div" => Some(Builtin { needs: None, params: vec![Type::Int, Type::Int], returns: Some(Type::Result(Payload::Int)) }),
-        "read" => key(Type::File, Type::File, Type::Result(Payload::Text)),
+        // read(file, path): the host checks path against what the File key covers.
+        "read" => Some(Builtin { needs: Some(Type::File), params: vec![Type::File, Type::Text], returns: Some(Type::Result(Payload::Text)) }),
         "fetch" => key(Type::Net, Type::Net, Type::Int),
         "now" => key(Type::Clock, Type::Clock, Type::Int),
         "roll" => key(Type::Random, Type::Random, Type::Int),
@@ -189,6 +190,13 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
             return Err(at(format!(
                 "only 'main' may receive a Warden, but '{}' does",
                 function.name
+            )));
+        }
+        // The host fills main's parameters itself: the Warden, and the values after `--` on the command line.
+        if function.name == "main" && ty != Type::Warden && ty != Type::List(Payload::Text) {
+            return Err(at(format!(
+                "main's parameters can only be 'warden: Warden' and 'args: List(Text)' (the command-line values after --), but '{}' is {}",
+                param.name, param.ty
             )));
         }
         if scope.insert(param.name.clone(), ty).is_some() {
@@ -501,11 +509,14 @@ fn check_args(
     table: &Table,
 ) -> Result<(), String> {
     if args.len() != params.len() {
+        // The one signature that changed: say what to write.
+        let hint = if name == "read" { " (write read(file, \"path/to/file\"): the path must be one the host allows)" } else { "" };
         return Err(format!(
-            "'{}' takes {} argument(s), got {}",
+            "'{}' takes {} argument(s), got {}{}",
             name,
             params.len(),
-            args.len()
+            args.len(),
+            hint
         ));
     }
     for (index, (arg, expected)) in args.iter().zip(params.iter()).enumerate() {

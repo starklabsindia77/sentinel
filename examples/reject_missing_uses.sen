@@ -2,4 +2,4 @@
 # reject: File
 
 fn peek(file: File) -> Int:
-    return read(file)
+    return read(file, "examples/notes.txt")

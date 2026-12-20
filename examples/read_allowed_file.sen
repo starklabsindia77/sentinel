@@ -2,12 +2,12 @@
 # ok with the file's contents, or err if the allowed file is missing (see read_missing_file.sen).
 # notes.txt ends with a newline, so printing it adds an empty line.
 # allow-file: notes.txt
-# expect: main() = 68
-# prints: Sentinel notes: the one file the example host lets a File key read.
+# expect: main() = 62
+# prints: Sentinel notes: a file the example host lets a File key read.
 # prints:
 
 fn show(file: File) -> Int uses File:
-    match read(file):
+    match read(file, "examples/notes.txt"):
         ok(text):
             print(text)
             return len(text)

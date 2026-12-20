@@ -1,0 +1,11 @@
+# main may take the command-line values after `--` as a List(Text). They are plain data and
+# never keys. Run it with `sentinel run examples/main_args.sen -- Ada Lovelace`.
+# args: Ada Lovelace
+# expect: main() = 2
+# prints: hello, Ada
+# prints: hello, Lovelace
+
+fn main(warden: Warden, args: List(Text)) -> Int:
+    for i in range(0, len(args)):
+        print("hello, " + args[i])
+    return len(args)

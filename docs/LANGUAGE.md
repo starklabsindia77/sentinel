@@ -175,7 +175,7 @@ Every program can call these without defining them. They are written in Sentinel
 | `clamp(n: Int, low: Int, high: Int) -> Int` | none | `n`, kept between `low` and `high` |
 | `contains(xs: List(Int), n: Int) -> Bool` | none | whether `n` is in `xs` |
 | `contains_text(xs: List(Text), t: Text) -> Bool` | none | whether `t` is in `xs` |
-| `read_or(file: File, fallback: Text) -> Text` | `File` | the file's text, or `fallback` if it can't be read |
+| `read_or(file: File, path: Text, fallback: Text) -> Text` | `File` | the text of the file at `path`, or `fallback` if it can't be read or the key doesn't cover it |
 
 - A helper that touches a key lists it in `uses`, so a caller of `read_or` must list `File`, the same as for `read`.
 - A program's own function with the same name replaces the standard one. The replacement is checked like any other function, so it can't skip a key rule. The helpers don't call each other, so replacing one doesn't change another.
@@ -184,7 +184,7 @@ Every program can call these without defining them. They are written in Sentinel
 ## Permission keys
 
 - `Warden` may only be a parameter of `main`, and no function may return one. It is the only way to create other keys: `file_key(warden)`, `net_key(warden)`, and the same for the other kinds.
-- Using a key (`read(file)`, `fetch(net)`, `now(clock)`, `roll(random)`) or creating one requires that key in the function's `uses` list.
+- Using a key (`read(file, path)`, `fetch(net)`, `now(clock)`, `roll(random)`) or creating one requires that key in the function's `uses` list.
 - A caller must list every key its callees use. Keys can be passed down, but never invented. An `Int` is never a key. `Result` cannot hold a key.
 
 ### At runtime
@@ -193,8 +193,12 @@ The type checker decides who may hold a key. The host (the Rust program running 
 
 - A key is an `i32` handle into a table the host owns. Wasm code never sees what a key covers, and a handle the host did not issue, or one of the wrong kind, makes the call fail.
 - `main`'s Warden is issued by the host when the program starts. Callers don't pass it in.
-- `file_key(warden)` gives a File key for the one file the host allows. If the host allows no file, the call fails with "this host grants no File access".
-- `read(file)` returns a `Result(Text)`: ok with the file's contents, or `err("file not found")` if the allowed file doesn't exist. A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
+- `file_key(warden)` gives a File key that covers every path the host allows (each `--allow-file`). There is one set of paths per run, so every File key covers the same set. If the host allows no path, the call fails with "this host grants no File access".
+- `read(file, path)` returns a `Result(Text)`. The host resolves `path` to its real path (relative to the directory `sentinel` runs in, with `.`, `..` and symlinks resolved) and gives:
+  - ok with the contents, if the real path is an allowed file or is inside an allowed directory;
+  - `err("path '...' is not covered by this File key, which covers only: ...")` for any other path, whether or not it exists. Fix the path, or have the host add `--allow-file`;
+  - `err("file not found")` if the path is covered but missing, and another err if it can't be read (a directory, or a file path ending in `/`).
+- A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
 - `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6, drawn from the operating system's cryptographic random number generator. All six faces are equally likely.
 - The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
 - Every other runtime failure (a refused key, a forged handle, division by zero, overflow, a limit below) stops the program. The host turns it into an error, and the program cannot catch it.
@@ -202,7 +206,7 @@ The type checker decides who may hold a key. The host (the Rust program running 
 
 ```
 fn show(file: File) -> Int uses File:
-    match read(file):
+    match read(file, "examples/notes.txt"):
         ok(text):
             print(text)
             return len(text)
@@ -215,16 +219,31 @@ fn main(warden: Warden) -> Int uses File:
     return show(file)
 ```
 
-When the host allows `examples/notes.txt`, `main()` prints the file and returns its length. When the allowed file is missing, it prints `could not read: file not found` and returns 0. When the host allows no file, the program fails at `file_key`.
+When the host allows `examples/notes.txt` (or `examples/`), `main()` prints the file and returns its length. When the allowed file is missing, it prints `could not read: file not found` and returns 0. When the host allows only other paths, it prints the `not covered` err and returns 0. When the host allows no path, the program fails at `file_key`.
 
 ## Running a program
 
 ```
-sentinel run app.sen [--allow-file path] [--allow-clock] [--allow-random]
-                     [--max-fuel n] [--max-memory MiB] [--max-output KiB]
+sentinel run app.sen [--allow-file path]... [--allow-clock] [--allow-random]
+                     [--max-fuel n] [--max-memory MiB] [--max-output KiB] [-- arg...]
 ```
 
-This compiles `app.sen`, runs `main` (which takes only `warden: Warden`), and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags, and refuses everything by default: `--allow-file path` is the one file a File key may read, and without it `file_key` fails with "this host grants no File access". `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access". Flags can come in any order; a second `--allow-file` is a usage error. From the repo, use `cargo run -- run app.sen ...`.
+This compiles `app.sen`, runs `main`, and prints what the program printed. Errors go to stderr with exit status 1. The host grants keys only through flags, and refuses everything by default:
+
+- `--allow-file path` adds a file, or a directory and every file inside it, to what File keys cover. Give it once per path. Without any, `file_key` fails with "this host grants no File access".
+- `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access".
+- Flags can come in any order. Everything after `--` is passed to `main`, never read as a flag.
+
+`main` takes up to two parameters, both filled in by the host: `warden: Warden`, and `args: List(Text)`, the values after `--` (an empty list if there are none). `fn main()`, `fn main(warden: Warden)` and `fn main(warden: Warden, args: List(Text))` all work; any other parameter is a type error. The values are plain Text: passing `-- --allow-file x` gives the program the two words, not access to `x`.
+
+```
+fn main(warden: Warden, args: List(Text)) -> Int:
+    for i in range(0, len(args)):
+        print("hello, " + args[i])
+    return len(args)
+```
+
+`sentinel run examples/main_args.sen -- Ada Lovelace` prints `hello, Ada` and `hello, Lovelace`. From the repo, use `cargo run -- run app.sen ...`.
 
 Every run has limits, and passing one stops the program:
 
@@ -252,4 +271,4 @@ fn fact(n: Int) -> Int:
 
 `fact(10)` returns 3628800.
 
-More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), `# prints: line` gives one line that running `main` must print (in order, one header per line), and `cargo test` checks every one. `# allow-file: notes.txt` lets that example's File key read `examples/notes.txt`, and `# allow-clock` / `# allow-random` grant those keys, like the CLI flags.
+More runnable programs are in [`examples/`](../examples). Each one's header says what it should return (`# expect: fact(10) = 3628800`) or why it is rejected (`# reject: ...`, by the type checker or else when `main` runs), `# prints: line` gives one line that running `main` must print (in order, one header per line), and `cargo test` checks every one. `# allow-file: notes.txt shelf` lets that example's File key read `examples/notes.txt` and the files in `examples/shelf` (paths are relative to `examples/`, several per line or on several lines), `# args: a b` passes `a` and `b` to `main`, and `# allow-clock` / `# allow-random` grant those keys, like the CLI flags.

@@ -7,7 +7,7 @@ use crate::host::{IMPORTS, WARDEN};
 // Key builtins and print become host imports: (name, wasm params, wasm result or "" for none).
 // Keys are i32 handles; Text and Result are i32 pointers.
 const BUILTINS: [(&str, &str, &str); 9] = [
-    ("read", "i32", "i32"),
+    ("read", "i32 i32", "i32"),
     ("fetch", "i32", "i64"),
     ("now", "i32", "i64"),
     ("roll", "i32", "i64"),
@@ -286,6 +286,7 @@ pub fn module_to_wat(functions: &[Function], records: &[Record], locals: &[HashM
             "  (import \"{IMPORTS}\" \"{name}\" (func ${name} (param {param}){result}))\n"
         ));
     }
+    module.push_str(&format!("  (import \"{IMPORTS}\" \"args\" (func $rt.args (result i32)))\n"));
     let mut data = Vec::new();
     let mut funcs = String::new();
     for (function, locals) in functions.iter().zip(locals) {
@@ -314,6 +315,12 @@ fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<Strin
         if param.ty == "Warden" {
             locals.push_str(&format!(" (local ${} i32)", param.name));
             body.push_str(&format!("i32.const {}\n    local.set ${}\n    ", WARDEN, param.name));
+            continue;
+        }
+        // Nor are main's command-line values: the host copies them in as a List(Text).
+        if function.name == "main" && param.ty == "List(Text)" {
+            locals.push_str(&format!(" (local ${} i32)", param.name));
+            body.push_str(&format!("call $rt.args\n    local.set ${}\n    ", param.name));
             continue;
         }
         let ty = wasm_type(&param.ty)
@@ -540,11 +547,12 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             out.push_str("call $rt.cell\n    ");
         }
         Expr::Call { name, args } => {
-            // A user function's Warden parameter is not a wasm parameter, so its argument is not pushed.
+            // A Warden parameter, or main's List(Text), is not a wasm parameter, so its argument is not pushed.
             let functions = cx.functions;
             let callee = functions.iter().find(|f| &f.name == name);
             for (index, arg) in args.iter().enumerate() {
-                if callee.is_some_and(|f| f.params.get(index).is_some_and(|p| p.ty == "Warden")) {
+                let host_given = |f: &Function| f.params.get(index).is_some_and(|p| p.ty == "Warden" || (f.name == "main" && p.ty == "List(Text)"));
+                if callee.is_some_and(host_given) {
                     continue;
                 }
                 emit_expr(arg, cx, out)?;

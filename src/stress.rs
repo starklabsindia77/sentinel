@@ -185,7 +185,7 @@ fn key_bypass_attempts_are_rejected() {
         ("expected Clock, found Random", "fn main(warden: Warden) -> Int uses Clock, Random:\n    return now(random_key(warden))\n".into()),
         // a key listed nowhere up a call chain or through recursion
         ("needs the Net key", "fn c(n: Net) -> Int uses Net:\n    return fetch(n)\n\nfn b(n: Net) -> Int:\n    return c(n)\n\nfn main(warden: Warden) -> Int uses Net:\n    return b(net_key(warden))\n".into()),
-        ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f)\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
+        ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f, \"x\")\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n".into()),
         // a key can't go in a List, by type, literal, or mixed in with Ints, and an item is never a key
         ("List can hold Int, Bool or Text, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
@@ -193,25 +193,25 @@ fn key_bypass_attempts_are_rejected() {
         ("not File", format!("{main_file}    let l = [file_key(warden)]\n    return 0\n")),
         ("not Warden", format!("{main_file}    let l = [warden]\n    return len(l)\n")),
         ("must all be Int, found File", format!("{main_file}    let l = [1, file_key(warden)]\n    return 0\n")),
-        ("expected File, found Int", format!("{main_file}    let l = [3]\n    let t = read(l[0])\n    return 0\n")),
+        ("expected File, found Int", format!("{main_file}    let l = [3]\n    let t = read(l[0], \"x\")\n    return 0\n")),
         ("expected Text or a List, found File", format!("{main_file}    return len(file_key(warden))\n")),
         ("only a List can be indexed, found File", format!("{main_file}    let f = file_key(warden)\n    return f[0]\n")),
         // a record field can't be a key, and a record or its fields never pass for one
         ("not 'Warden'", "record Box:\n    w: Warden\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
         ("not 'List(Int)'", format!("record Box:\n    l: List(Int)\n\n{main_file}    return 0\n")),
         ("expected Int, found File", format!("record Box:\n    n: Int\n\n{main_file}    let b = Box(file_key(warden))\n    return 0\n")),
-        ("expected File, found Int", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1).n)\n    return 0\n")),
-        ("expected File, found Record", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1))\n    return 0\n")),
+        ("expected File, found Int", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1).n, \"x\")\n    return 0\n")),
+        ("expected File, found Record", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1), \"x\")\n    return 0\n")),
         ("only a record has fields, found File", format!("{main_file}    return file_key(warden).n\n")),
         ("built-in name and cannot be a record", format!("record File:\n    n: Int\n\n{main_file}    return 0\n")),
         ("built-in name and cannot be a record", "record file_key:\n    n: Int\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
         ("expected Int, found File", format!("{main_file}    let q = div(file_key(warden), 1)\n    return 0\n")),
         // standard helpers get no exemption, and replacing one doesn't skip the key rules
-        ("'read_or' needs the File key", "fn main(warden: Warden) -> Int:\n    let t = read_or(file_key(warden), \"x\")\n    return 0\n".into()),
-        ("'read' needs the File key", "fn read_or(f: File, t: Text) -> Text:\n    let r = read(f)\n    return t\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
+        ("'read_or' needs the File key", "fn main(warden: Warden) -> Int:\n    let t = read_or(file_key(warden), \"x\", \"y\")\n    return 0\n".into()),
+        ("'read' needs the File key", "fn read_or(f: File, t: Text) -> Text:\n    let r = read(f, t)\n    return t\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
         // a key made or used inside a loop body still needs uses; a loop counter is never a key
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    for i in range(0, 2):\n        let f = file_key(warden)\n    return 0\n".into()),
-        ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i)\n    return 0\n")),
+        ("expected File, found Int", format!("{main_file}    for i in range(0, 2):\n        let t = read(i, \"x\")\n    return 0\n")),
         // passes the type checker; the host still refuses Net
         ("grants no Net access", "fn main(warden: Warden) -> Int uses Net:\n    return fetch(net_key(warden))\n".into()),
     ];
@@ -233,7 +233,7 @@ fn host_module(alloc_body: &str, exports_memory: bool, main_body: &str) -> Strin
   (import "sentinel" "net_key" (func $net_key (param i32) (result i32)))
   (import "sentinel" "clock_key" (func $clock_key (param i32) (result i32)))
   (import "sentinel" "random_key" (func $random_key (param i32) (result i32)))
-  (import "sentinel" "read" (func $read (param i32) (result i32)))
+  (import "sentinel" "read" (func $read (param i32 i32) (result i32)))
   (import "sentinel" "print" (func $print (param i32)))
   (import "sentinel" "fetch" (func $fetch (param i32) (result i64)))
   (import "sentinel" "now" (func $now (param i32) (result i64)))
@@ -251,10 +251,10 @@ fn host_boundary_rejects_bad_input() {
     let file = || Host::allowing_file("examples/notes.txt").allow_clock().allow_random();
     let cases: &[(&str, &str, bool, &str, &str)] = &[
         // (alloc body, main body, exports memory, file host?, expected error)
-        (good_alloc, "i32.const 99 call $read drop i64.const 0", true, "file", "handle 99 is not a File key"),
-        (good_alloc, "i32.const -1 call $read drop i64.const 0", true, "file", "handle -1 is not a File key"),
-        (good_alloc, "i32.const 0x80000000 call $read drop i64.const 0", true, "file", "is not a File key"),
-        (good_alloc, "i32.const 0 call $read drop i64.const 0", true, "file", "handle 0 is not a File key"),
+        (good_alloc, "i32.const 99 i32.const 0 call $read drop i64.const 0", true, "file", "handle 99 is not a File key"),
+        (good_alloc, "i32.const -1 i32.const 0 call $read drop i64.const 0", true, "file", "handle -1 is not a File key"),
+        (good_alloc, "i32.const 0x80000000 i32.const 0 call $read drop i64.const 0", true, "file", "is not a File key"),
+        (good_alloc, "i32.const 0 i32.const 0 call $read drop i64.const 0", true, "file", "handle 0 is not a File key"),
         (good_alloc, "i32.const 0 call $now", true, "file", "handle 0 is not a Clock key"),
         (good_alloc, "i32.const 0 call $clock_key call $roll", true, "file", "is not a Random key"),
         (good_alloc, "i32.const 0 call $file_key call $file_key drop i64.const 0", true, "file", "handle 1 is not a Warden"),
@@ -271,9 +271,9 @@ fn host_boundary_rejects_bad_input() {
         (good_alloc, "i32.const 0 i32.const 65533 i32.store i32.const 0 call $print i64.const 0", true, "file", "is not a Text in memory"),
         (good_alloc, "i32.const 0 call $print i64.const 0", false, "file", "exports no memory"),
         // an allocator that lies or fails
-        ("i32.const 70000", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "out of bounds"),
-        ("i32.const -4", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "out of bounds"),
-        ("unreachable", "i32.const 0 call $file_key call $read drop i64.const 0", true, "file", "unreachable"),
+        ("i32.const 70000", "i32.const 0 call $file_key i32.const 0 call $read drop i64.const 0", true, "file", "out of bounds"),
+        ("i32.const -4", "i32.const 0 call $file_key i32.const 0 call $read drop i64.const 0", true, "file", "out of bounds"),
+        ("unreachable", "i32.const 0 call $file_key i32.const 0 call $read drop i64.const 0", true, "file", "unreachable"),
     ];
     for (alloc, body, mem, host, want) in cases {
         let wat = host_module(alloc, *mem, body);
@@ -305,4 +305,98 @@ fn huge_allocations_trap() {
     assert!(err.contains("unreachable"), "{err}");
     // Ordinary allocations never overlap.
     assert_eq!(probe("i32.const 8 call $rt.alloc i32.const 8 call $rt.alloc i32.sub i64.extend_i32_s"), Ok(-8));
+}
+
+/// Every way a path might escape what a File key covers. The program reads the path it is given
+/// as its first argument, so each attempt goes through the real compiler, codegen and host.
+#[test]
+fn file_key_paths_cannot_escape() {
+    let tmp = std::env::temp_dir().join(format!("sentinel-paths-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    for dir in ["allowed/sub", "allowedx"] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+    }
+    for (file, text) in [("allowed/a.txt", "A"), ("allowed/sub/b.txt", "B"), ("allowedx/c.txt", "C"), ("secret.txt", "SECRET"), ("single.txt", "ONE")] {
+        std::fs::write(tmp.join(file), text).unwrap();
+    }
+    #[cfg(unix)]
+    for (link, target) in [("allowed/out", "../secret.txt"), ("allowed/in", "a.txt"), ("allowed/up", ".."), ("allowed/dangling", "../gone.txt")] {
+        std::os::unix::fs::symlink(target, tmp.join(link)).unwrap();
+    }
+    let reader = "fn main(warden: Warden, args: List(Text)) -> Int uses File:\n    match read(file_key(warden), args[0]):\n        ok(text):\n            print(\"ok \" + text)\n        err(e):\n            print(\"err \" + e)\n    return 0\n";
+    let wat = crate::compile(reader, "main").unwrap();
+    let read = |path: &str| {
+        // One File key covers both an allowed directory and an allowed single file.
+        let mut host = Host::allowing_file(tmp.join("allowed")).allow_file(tmp.join("single.txt")).allow_file("examples/notes.txt");
+        host.args = vec![path.to_string()];
+        crate::run_with_output(&wat, "main", &[], host).unwrap().1
+    };
+    let t = |p: &str| tmp.join(p).display().to_string();
+    let notes = std::fs::read_to_string("examples/notes.txt").unwrap();
+    let mut cases: Vec<(String, String)> = vec![
+        // covered: a file inside the directory, through `.`, `..` that stays inside, or `//`
+        (t("allowed/a.txt"), "ok A".into()),
+        (t("allowed/sub/b.txt"), "ok B".into()),
+        (t("allowed/sub/../a.txt"), "ok A".into()),
+        (t("allowed/./sub//b.txt"), "ok B".into()),
+        (t("single.txt"), "ok ONE".into()),
+        // relative and absolute spellings of one allowed file are the same real path
+        ("examples/notes.txt".into(), format!("ok {notes}")),
+        ("./examples/../examples/notes.txt".into(), format!("ok {notes}")),
+        (std::fs::canonicalize("examples/notes.txt").unwrap().display().to_string(), format!("ok {notes}")),
+        // covered but missing, or not a file: an err, and nothing is read
+        (t("allowed/missing.txt"), "err file not found".into()),
+        (t("allowed"), "err ".into()),
+        (t("single.txt/"), "err ".into()),
+        (t("allowed/a.txt/"), "err ".into()),
+        ("examples/notes.txt/".into(), "err ".into()),
+        // refused: `..` out of the directory, a neighbour sharing its name as a prefix, the parent,
+        // a sibling of the single file, paths through a file, the empty path and a NUL byte
+        (t("allowed/../secret.txt"), "err path".into()),
+        (t("allowed/sub/../../secret.txt"), "err path".into()),
+        (t("allowedx/c.txt"), "err path".into()),
+        (t("allowed/.."), "err path".into()),
+        (t("secret.txt"), "err path".into()),
+        (t("single.txt/../secret.txt"), "err path".into()),
+        ("".into(), "err path".into()),
+        (format!("{}\0/../secret.txt", t("allowed/a.txt")), "err path".into()),
+        ("src/main.rs".into(), "err path".into()),
+        ("examples/../src/main.rs".into(), "err path".into()),
+        ("examples/".into(), "err path".into()),
+        ("/etc/passwd".into(), "err path".into()),
+        // a missing file outside gets the very same answer as an existing one: no existence oracle
+        (t("gone.txt"), "err path".into()),
+        (t("no/such/dir/x.txt"), "err path".into()),
+    ];
+    #[cfg(unix)]
+    cases.extend([
+        // symlinks are followed to their real path, which must itself be covered
+        (t("allowed/out"), "err path".to_string()),
+        (t("allowed/in"), "ok A".to_string()),
+        (t("allowed/up/secret.txt"), "err path".to_string()),
+        (t("allowed/up/allowed/a.txt"), "ok A".to_string()),
+        (t("allowed/up/allowedx/c.txt"), "err path".to_string()),
+        // a link inside to a missing file outside: covered by name, but never opened
+        (t("allowed/dangling"), "err file not found".to_string()),
+    ]);
+    for (path, want) in &cases {
+        let got = read(path);
+        assert!(got.starts_with(want.as_str()), "read({path:?}) gave {got:?}, want {want:?}");
+        assert!(!got.contains("SECRET") && !got.contains("ok C"), "read({path:?}) escaped: {got:?}");
+    }
+    // Where file systems differ, the answer may differ, but it is the allowed file or a refusal.
+    // Case: a case-insensitive file system resolves to the allowed file's real path, a case-sensitive
+    // one to a missing path. `file/..`: macOS takes it as the file's directory, Linux refuses it.
+    let either = [
+        ("EXAMPLES/NOTES.TXT".to_string(), format!("ok {notes}\n")),
+        ("examples/Notes.txt".to_string(), format!("ok {notes}\n")),
+        (t("single.txt/../allowed/a.txt"), "ok A\n".to_string()),
+    ];
+    for (path, allowed) in either {
+        let got = read(&path);
+        assert!(got == allowed || got.starts_with("err path"), "read({path:?}) gave {got:?}");
+    }
+    // The refusal names the path and what the key covers, so the fix is clear from the message.
+    assert!(read(&t("secret.txt")).contains("is not covered by this File key, which covers only: "));
+    std::fs::remove_dir_all(&tmp).unwrap();
 }

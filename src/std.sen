@@ -39,8 +39,8 @@ fn contains_text(xs: List(Text), t: Text) -> Bool:
     return false
 
 # The one helper that uses a key: it says so, and so must every caller.
-fn read_or(file: File, fallback: Text) -> Text uses File:
-    match read(file):
+fn read_or(file: File, path: Text, fallback: Text) -> Text uses File:
+    match read(file, path):
         ok(text):
             return text
         err(e):

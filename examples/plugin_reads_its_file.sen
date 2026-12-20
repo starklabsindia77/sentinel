@@ -3,11 +3,11 @@
 # `sentinel run examples/plugin_reads_its_file.sen --allow-file examples/notes.txt`).
 # allow-file: notes.txt
 # expect: main() = 1
-# prints: plugin read: Sentinel notes: the one file the example host lets a File key read.
+# prints: plugin read: Sentinel notes: a file the example host lets a File key read.
 # prints:
 
 fn plugin(file: File) -> Int uses File:
-    match read(file):
+    match read(file, "examples/notes.txt"):
         ok(text):
             print("plugin read: " + text)
             return 1

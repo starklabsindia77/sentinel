@@ -62,7 +62,7 @@ Every program starts at `main`, which receives the `Warden` key. `Warden` is a p
 
 ```
 fn read_note(file: File) -> Result(Text) uses File:
-    return read(file)
+    return read(file, "notes.txt")
 
 fn main(warden: Warden) -> Int uses File:
     match read_note(file_key(warden)):
@@ -80,14 +80,14 @@ Using a key that isn't listed in `uses`:
 
 ```
 fn peek(file: File) -> Result(Text):
-    return read(file)
+    return read(file, "notes.txt")
 ```
 
 Passing an `Int` where a key is needed:
 
 ```
 fn read_note(file: File) -> Result(Text) uses File:
-    return read(file)
+    return read(file, "notes.txt")
 
 fn main(warden: Warden) -> Result(Text) uses File:
     return read_note(42)
@@ -97,7 +97,7 @@ Receiving `Warden` anywhere but `main`:
 
 ```
 fn helper(warden: Warden) -> Result(Text) uses File:
-    return read(file_key(warden))
+    return read(file_key(warden), "notes.txt")
 ```
 
 Calling a function that needs `Net` from a caller that doesn't list it:
@@ -120,12 +120,29 @@ cargo run -- run examples/read_allowed_file.sen --allow-file examples/notes.txt
 
 `sentinel run app.sen` compiles `app.sen`, runs its `main`, and prints what the program printed. On any error (rejected by the checker, refused by the host, bad arguments) it prints the error and exits with status 1.
 
-Keys come only from flags, and everything is refused by default. `--allow-file path` lets the program's File key read that one file. `--allow-clock` and `--allow-random` let it have Clock and Random keys. Without a flag the host refuses that kind of key, so the same program is refused:
+Keys come only from flags, and everything is refused by default. `--allow-file path` lets the program's File key read that file, or every file inside that directory. Give it once per path; one File key covers them all. `read(file, path)` resolves `path` to its real path (`..` and symlinks included) and refuses anything outside what was allowed, with an `err` the program handles. `--allow-clock` and `--allow-random` let it have Clock and Random keys. Without a flag the host refuses that kind of key, so the same program is refused:
 
 ```
 $ sentinel run examples/read_allowed_file.sen
 error: runtime: this host grants no File access
 ```
+
+Values after `--` go to `main` as a `List(Text)`. They are plain data, never keys:
+
+```
+fn main(warden: Warden, args: List(Text)) -> Int:
+    for i in range(0, len(args)):
+        print("hello, " + args[i])
+    return len(args)
+```
+
+```
+$ sentinel run examples/main_args.sen -- Ada Lovelace
+hello, Ada
+hello, Lovelace
+```
+
+`fn main(warden: Warden)` still works and ignores them.
 
 Every run is also bounded. `--max-fuel n` caps how many wasm instructions it may run (default 4 billion, a few seconds' worth), `--max-memory MiB` caps its memory (default 128), and `--max-output KiB` caps what it may print (default 1024). A program that passes a limit stops with an error naming it:
 
@@ -202,9 +219,8 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 ## Not built yet
 
 - Assignment, `break`, and changing a list or record after it is made (`for` loops, lists and records exist)
-- `read` taking a path checked against the File key (it reads the one file the host allows)
-- Network access (the host refuses every Net key; there is no `--allow-net`)
-- More than one `--allow-file`, or passing arguments to `main`
+- Network access (the host refuses every Net key; there is no `--allow-net`). When it comes, a Net key will be scoped to the hosts the operator allows, the way a File key is scoped to paths
+- Narrowing a File key to fewer paths than the host allows (every File key in a run covers all of them)
 - A fuller standard library (today: `abs`, `min`, `max`, `clamp`, `contains`, `contains_text`, `read_or`)
 - Freeing the scratch memory of a call that returns Text, a List, a Result or a record before an enclosing loop pass or Int-returning call ends (those free theirs)
 - A check that `/` can't be given zero (plain `/` still traps; the built-in `div(a, b)` returns a `Result` instead)

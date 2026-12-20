@@ -281,9 +281,32 @@ What could close the gap, with estimates against today's 4.67×:
 
 Combining 1 and 3 would bring `fib` to about 2–2.5× C with every check and fuel kept. Getting any closer means making fuel itself cheaper.
 
+## After Phase 2: fuel default, guards, and fib's recursion
+
+Three more commits, each measured with `python3 bench/run.py` right after it (same machine, same ±10% noise; C's own fib time varies between 14 and 18 ms from run to run, which moves fib's ratio by about 0.3×). Every check that can fail still traps, and fuel and the memory caps still bound every run.
+
+| Step | fib | loop | primes | text | list |
+|---|---|---|---|---|---|
+| Phase 2 final | 4.67× | 2.52× | 1.13× | 1.70× | 1.40× |
+| 7. Default fuel 2e10, benchmarks run without `--max-fuel` | 4.99× | 2.48× | 1.15× | 1.62× | 1.40× |
+| 8. Guards narrow ranges | 3.31× | 2.49× | 1.11× | 1.60× | 1.40× |
+| 9. fib-like recursion as one call and a loop (final) | **2.74×** | **2.49×** | **1.16×** | **1.71×** | **1.40×** |
+
+Final work times: fib 0.049 s (0.046 s, 2.91×, in a separate 15-run measurement), loop 0.136 s, primes 0.156 s, text 0.192 s, list 0.157 s (C: 0.018, 0.054, 0.135, 0.112, 0.112 s). Only fib changed beyond noise. Final fib variants: no overflow checks 2.31×, no fuel 1.81×, no checks and no fuel 1.33×, Cranelift inlining on 2.66×.
+
+7. **Fuel.** `DEFAULT_FUEL` is 2e10 instead of 4e9, about 0.5–2 s of work. Every benchmark now fits (list, the largest, needs 5.6e9), so `bench/run.py` no longer passes `--max-fuel`. `examples/reject_runaway_fib.sen` still stops, after about 1.6 s of CPU time (1.0 s after step 9).
+8. **Guards.** The interval analysis now uses the comparisons in `if`s. A name's range is narrowed by the test inside the branch where it holds, inside the `else`, and for the rest of the block after an `if` whose other branch always returns. Only names whose value can't change are narrowed: `Int` parameters (which can't be assigned) and never-assigned `let`s and loop counters. The narrowing ends with the block it was made in. In fib, `n - 1` and `n - 2` lose their checks after `if n < 2: return n`; the `+` keeps its own. This gained far more than the −8% the breakdown estimated, 0.071 → 0.052 s (−27%). Dropping two of the three checks also drops their slow-path blocks, the fuel updates in them, and the register pressure that the breakdown found fuel and checks compete for.
+9. **Recursion to loop.** `fib(n - 1) + fib(n - 2)` now compiles the way clang compiles it: `acc = acc + fib(n - 1)`, then `n = n - 2`, and again, until the base returns `acc + n`. fib(35) makes 14,930,352 calls, as many as C, and fuel falls from 0.93e9 to 0.78e9. The transform is applied only when it provably changes nothing a program can see:
+   - The function has one `Int` parameter, returns `Int`, uses no keys, and contains only `if n < K: return base` (or `<=`) and `return f(n - a) + f(n - b)`, with literals `a, b >= 1`. So it is pure: no `print`, no `read`, no other call.
+   - `base` is `n` or a literal (Sentinel has no negative literals), and the recursion only reaches the base from `n >= t` (`t` is `K`, or `K + 1` for `<=`), with `t >= a` and `t >= b`. So every recursive call gets an argument of at least 0, every base it reaches returns at least 0, and by induction every value summed is at least 0.
+   - With every term non-negative, every partial sum in either order lies between 0 and the total. Both orders therefore trap on overflow exactly when the total overflows, and otherwise return the same total. A top-level call with `n < t` returns its base and adds nothing. The proof needs no return-range inference beyond these syntactic conditions.
+   - The loop makes fewer calls and uses less stack and fuel, the same as any check the compiler drops. Fuel still bounds it, since every pass of the loop is charged. `tests::fib_like_recursion_becomes_a_loop_only_when_provably_the_same` pins which shapes qualify (a base that can go negative, `-` or `*`, another callee or a key does not). `loops_from_recursion_never_change_behaviour` compiles 240 fib-like functions and near misses (62 of them become loops) and compares 2,639 runs with and without the loop, 453 of which trap.
+
+**Result: fib is at 2.7–2.9× C with every check and fuel kept**, against 4.67× after Phase 2. It is short of the 2–2.5× goal. What is left is fuel: without it fib runs at 1.8× C, and with neither fuel nor checks at 1.3×. The remaining checks are the two additions to `acc`, which can overflow. Getting closer than about 2.5× needs cheaper fuel (see item 2 in the fib breakdown), which this work leaves unchanged.
+
 ### What remains, and Phase 3
 
-- **fib (4.7× C)** is fuel and checks at every call, plus twice as many calls as C, because clang turns one recursive call into a loop. The call itself costs what a C call does. See the fib breakdown above.
+- **fib (2.7–2.9× C, after the steps above)** now makes as many calls as C. What remains is fuel at every call and loop pass, plus the two checked additions. The call itself costs what a C call does. See the fib breakdown above.
 - **loop (2.5× C)** keeps one checked `+` and fuel per pass, and its body has two divisions that C turns into multiplies; with checks and fuel off it is still 1.85×.
 - **text (1.7× C)** is the Text runtime: allocator calls, byte-by-byte `text_eq`, and copy-on-append. Inlining the helpers in codegen (worth about 15%) and comparing 8 bytes at a time are the next steps.
 - **primes (1.1×) and list (1.4×)** are near C; list's remaining gap is fuel (1.07× without it).

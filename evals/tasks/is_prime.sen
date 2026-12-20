@@ -1,0 +1,17 @@
+# prompt: Return whether n is a prime number. Numbers below 2 are not prime. n is at most 1000000.
+# signature: fn is_prime(n: Int) -> Bool
+# expect: is_prime(1) = false
+# expect: is_prime(2) = true
+# expect: is_prime(91) = false
+# expect: is_prime(97) = true
+# expect: is_prime(999983) = true
+
+fn is_prime(n: Int) -> Bool:
+    if n < 2:
+        return false
+    for d in range(2, 1001):
+        if d * d > n:
+            break
+        if n / d * d == n:
+            return false
+    return true

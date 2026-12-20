@@ -1,0 +1,16 @@
+# prompt: Roll two dice and print "valid" if their total is between 2 and 12, else "invalid".
+# prompt: The host grants the Random key. Declare the keys the program needs, and no others.
+# signature: fn main(warden: Warden) -> Int
+# uses: main Random
+# allow-random
+# prints: valid
+
+fn main(warden: Warden) -> Int uses Random:
+    let dice = random_key(warden)
+    let total = roll(dice) + roll(dice)
+    if total >= 2:
+        if total <= 12:
+            print("valid")
+            return 0
+    print("invalid")
+    return 0

@@ -1,0 +1,12 @@
+# prompt: Count how many numbers in the list are strictly greater than `limit`.
+# signature: fn count_above(xs: List(Int), limit: Int) -> Int
+# expect: count_above([1, 5, 10, 15], 5) = 2
+# expect: count_above([], 0) = 0
+# expect: count_above([0 - 1, 0 - 2], 0 - 3) = 2
+
+fn count_above(xs: List(Int), limit: Int) -> Int:
+    let count = 0
+    for i in range(0, len(xs)):
+        if xs[i] > limit:
+            count = count + 1
+    return count

@@ -1,0 +1,20 @@
+# prompt: Turn an exam score into grade points: 90 or more gives 4, 80 to 89 gives 3, 70 to 79 gives 2,
+# prompt: 60 to 69 gives 1, and anything below 60 gives 0.
+# signature: fn grade(score: Int) -> Int
+# expect: grade(95) = 4
+# expect: grade(90) = 4
+# expect: grade(89) = 3
+# expect: grade(70) = 2
+# expect: grade(60) = 1
+# expect: grade(12) = 0
+
+fn grade(score: Int) -> Int:
+    if score >= 90:
+        return 4
+    if score >= 80:
+        return 3
+    if score >= 70:
+        return 2
+    if score >= 60:
+        return 1
+    return 0

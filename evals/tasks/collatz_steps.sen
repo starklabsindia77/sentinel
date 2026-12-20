@@ -1,0 +1,20 @@
+# prompt: Count the Collatz steps from n down to 1: if n is even, halve it; if odd, make it 3*n + 1.
+# prompt: Return how many steps it takes to reach 1 (0 if n is already 1). n is between 1 and 10000,
+# prompt: and no such n needs more than 300 steps.
+# signature: fn collatz_steps(n: Int) -> Int
+# expect: collatz_steps(1) = 0
+# expect: collatz_steps(6) = 8
+# expect: collatz_steps(27) = 111
+
+fn collatz_steps(n: Int) -> Int:
+    let x = n
+    let steps = 0
+    for i in range(0, 300):
+        if x == 1:
+            break
+        if x / 2 * 2 == x:
+            x = x / 2
+        else:
+            x = 3 * x + 1
+        steps = steps + 1
+    return steps

@@ -7,6 +7,8 @@ description = "A security-first programming language that compiles to WebAssembl
 repository = "https://github.com/starklabsindia77/sentinel"
 
 [dependencies]
+# the OS cryptographic RNG for roll; already in the tree through Wasmtime
+getrandom = "0.4"
 wasmtime = "51.0.2"
 
 # The profile that 'dist' will build with

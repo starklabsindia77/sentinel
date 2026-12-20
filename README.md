@@ -196,7 +196,8 @@ Sentinel's start-up includes compiling the program and its standard library; Was
 | `src/typeck.rs` | Types, names, `uses` rules, Warden rules, argument counts |
 | `src/codegen.rs` | Emits one WebAssembly module: `Int`/`Bool`/`Text`/`Result`, `let`, `if`/`else`, `match`, calls |
 | `src/fmt.rs` | `sentinel fmt`: line-based formatter over the lexer |
-| `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports | | `bench/` | Speed comparison with JavaScript and Python (`python3 bench/run.py`) |
+| `src/host.rs` | Wasmtime host: the key table, what each key covers, and the `read`/`now`/`roll` imports |
+| `bench/` | Speed comparison with JavaScript and Python (`python3 bench/run.py`) |
 
 ## Not built yet
 

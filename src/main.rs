@@ -192,6 +192,8 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
     let mut config = Config::new();
     config.consume_fuel(fuel);
+    // Checked `*` uses `i64.mul_wide_s` (see CHECKED_MUL in codegen); on by default, stated here.
+    config.wasm_wide_arithmetic(true);
     if let Some(level) = bench("SENTINEL_BENCH_OPT") {
         config.cranelift_opt_level(match level.as_str() {
             "none" => OptLevel::None,
@@ -874,6 +876,14 @@ mod tests {
         // The edges themselves are fine.
         for (name, a, b, want) in [("add", max, 0, max), ("add", min, max, -1), ("sub", min, -1, min + 1), ("sub", -1, max, min), ("mul", min, 1, min), ("mul", -1, max, -max), ("mul", 0, min, 0), ("mul", 1 << 31, 1 << 31, 1 << 62), ("mul", -3, 7, -21)] {
             assert_eq!(compile_and_run(&src, name, &[a, b]), Ok(want), "{name}({a}, {b})");
+        }
+        // `*` at the edges of the 128-bit product's high half: MIN, MAX, -1, 0, 2^31, 2^32, sqrt(MAX).
+        let s = 3037000499; // the largest n with n * n <= MAX
+        for (a, b) in [(max, max), (min, min), (min, 2), (2, min), (max, -2), (-max, 2), (1 << 32, 1 << 31), (-(1 << 32), -(1 << 31)), (s + 1, s + 1), (-(s + 1), s + 1), (1 << 62, 2), (-(1 << 62), -2), (1 << 61, 4), (u32::MAX as i64, u32::MAX as i64)] {
+            assert_eq!(compile_and_run(&src, "mul", &[a, b]), overflow("mul"), "mul({a}, {b})");
+        }
+        for (a, b, want) in [(min, 0, 0), (min, 1, min), (1, min, min), (max, -1, -max), (-1, -1, 1), (0, 0, 0), (-1, 0, 0), (s, s, s * s), (-s, s, -s * s), (s, s + 1, s * (s + 1)), (-(1 << 32), 1 << 31, min), (1 << 31, -(1 << 32), min), (-(1 << 62), 2, min), (1 << 62, -2, min), ((1 << 31) - 1, (1 << 31) - 1, ((1 << 31) - 1) * ((1 << 31) - 1)), (-(1 << 61), 4, min), (max / 2, 2, max - 1)] {
+            assert_eq!(compile_and_run(&src, "mul", &[a, b]), Ok(want), "mul({a}, {b})");
         }
         // The error names the function that trapped even when Cranelift inlined it into its caller.
         let inlined = "fn double(n: Int) -> Int:\n    return n * 2\n\nfn half(n: Int, d: Int) -> Int:\n    return n / d\n\nfn f(a: Int, d: Int) -> Int:\n    return half(a, d) + double(a)\n";

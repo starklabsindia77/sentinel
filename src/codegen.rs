@@ -152,38 +152,6 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     i64.const -1
     i64.div_s
     drop)
-  ;; a * b overflowed unless a is 0 or the wrapped product divided by a gives b back (MIN * -1 can't be divided back, so it is checked first)
-  (func $rt.mul (param $a i64) (param $b i64) (param $at i32) (result i64) (local $r i64)
-    local.get $a
-    i64.const -1
-    i64.eq
-    local.get $b
-    i64.const -9223372036854775808
-    i64.eq
-    i32.and
-    if
-      local.get $at
-      call $rt.overflow
-    end
-    local.get $a
-    local.get $b
-    i64.mul
-    local.set $r
-    local.get $a
-    i64.eqz
-    i32.eqz
-    if
-      local.get $r
-      local.get $a
-      i64.div_s
-      local.get $b
-      i64.ne
-      if
-        local.get $at
-        call $rt.overflow
-      end
-    end
-    local.get $r)
   ;; a / b, naming the function (see $rt.overflow) when it is about to trap on a zero divisor or MIN / -1
   (func $rt.quot (param $a i64) (param $b i64) (param $at i32) (result i64)
     local.get $b
@@ -459,10 +427,15 @@ fn wasm_type(ty: &str) -> Result<&'static str, &str> {
     }
 }
 
-/// Checked `a + b` and `a - b`, with both operands on the stack: overflow happened when the
-/// result's sign differs from both operands' (add) or from a's while a and b differ in sign (sub).
+/// Checked `a + b`, `a - b` and `a * b`, with both operands on the stack, each one test and no call
+/// on the path that doesn't overflow. Add and sub overflowed when the result's sign differs from
+/// both operands' (add) or from a's while a and b differ in sign (sub). Mul takes the full 128-bit
+/// product (wide-arithmetic `i64.mul_wide_s`, which Cranelift lowers to `mul` and `smulh` on arm64):
+/// it fits in 64 bits exactly when the high half is the low half's sign spread over 64 bits.
 const CHECKED_ADD: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.add\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.r\n    local.get $rt.b\n    i64.xor\n    i64.and";
 const CHECKED_SUB: &str = "local.set $rt.b\n    local.tee $rt.a\n    local.get $rt.b\n    i64.sub\n    local.tee $rt.r\n    local.get $rt.a\n    i64.xor\n    local.get $rt.a\n    local.get $rt.b\n    i64.xor\n    i64.and";
+const CHECKED_MUL: &str = "i64.mul_wide_s\n    local.set $rt.b\n    local.tee $rt.r\n    i64.const 63\n    i64.shr_s\n    local.get $rt.b\n    i64.ne\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r";
+
 fn checked_end(at: usize) -> String {
     format!("\n    i64.const 0\n    i64.lt_s\n    if\n    i32.const {at}\n    call $rt.overflow\n    end\n    local.get $rt.r")
 }
@@ -714,7 +687,7 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
                 },
                 '+' => &format!("{CHECKED_ADD}{}", checked_end(at(cx))),
                 '-' => &format!("{CHECKED_SUB}{}", checked_end(at(cx))),
-                '*' => &format!("i32.const {}\n    call $rt.mul", at(cx)),
+                '*' => &CHECKED_MUL.replace("{at}", &at(cx).to_string()),
                 // a constant divisor other than 0 and -1 can never trap
                 '/' if matches!(**right, Expr::Int(n) if n != 0 && n != -1) => "i64.div_s",
                 // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form

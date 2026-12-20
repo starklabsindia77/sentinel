@@ -66,7 +66,7 @@ def optimized(name, switches):
     if not os.path.exists(wasm):
         subprocess.run(sen(dev, name), check=True, capture_output=True, env=dev_env(DUMP=wat, **switches))
         # default trap semantics (no --traps-never-happen), so overflow and bounds traps survive
-        subprocess.run([wasm_opt, "-O3", "--enable-bulk-memory", wat, "-o", wasm], check=True)
+        subprocess.run([wasm_opt, "-O3", "--enable-bulk-memory", "--enable-multivalue", "--enable-wide-arithmetic", wat, "-o", wasm], check=True)
     return wasm
 
 def dev_row(label, **switches):

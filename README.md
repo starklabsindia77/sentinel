@@ -6,9 +6,11 @@
 
 **Website: [starklabsindia77.github.io/sentinel](https://starklabsindia77.github.io/sentinel/)**
 
-Sentinel is a small, statically typed language with Python-style indentation. It compiles to WebAssembly. The compiler is written in Rust.
+**Run code you didn't write, without trusting it.** Sentinel lets your app run AI-generated tools, third-party plugins and user scripts with exactly the access you choose, and nothing more.
 
-Its main idea is **permission keys**. A Sentinel program can't touch files, the network, the clock, or randomness unless it is handed a key, and the type checker enforces this before the program runs.
+Your app stays in Python or JavaScript. You send only the untrusted code through Sentinel. That code declares what it may touch through **permission keys**, and your app decides which keys it actually gets. Everything else is refused, first by the type checker before the code runs and again by the runtime while it runs. Each run also has hard limits on steps, memory and output. Sentinel guards the code you route through it, not the rest of your app. The Python package works today ([python/](python/)), and a Node.js package is next.
+
+Under the hood, Sentinel is a small, statically typed language with Python-style indentation that compiles to WebAssembly, with a compiler written in Rust.
 
 > Status: early research prototype. Functions, `Int`, `Bool`, `Text`, `Result`, `let` and assignment, `if`/`else`, `match`, `for` loops with `break`, and calls (including recursion) compile to WebAssembly and run. Permission keys are type-checked, then enforced at runtime: each key is a host-issued handle, and the host checks it on every use. Full syntax: [docs/LANGUAGE.md](docs/LANGUAGE.md).
 

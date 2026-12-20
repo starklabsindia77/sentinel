@@ -73,6 +73,10 @@
     <div class="card"><b>You review code</b><span>Without <code>uses Net</code> in its signature, a function can't even compile if it calls the network.</span></div>
   </div>
 
+  <h2 id="fit">How it fits into your app</h2>
+  <p>You don't rewrite anything. Your app stays in Python or JavaScript. You add the Sentinel package and send only the code you don't trust through it: the tool a model just wrote, a customer's script or a partner's plugin. Sentinel runs that code in its own sandbox, with the files, time, memory and output you allow, and hands the result back to your app.</p>
+  <p class="note">Sentinel guards the code you route through it, not the rest of your app. Your own code keeps the access it always had. The Python package works today. A JavaScript (Node.js) package, so a JS app or website backend can do the same, is the next step.</p>
+
   <h2 id="python">Run a plugin from Python</h2>
 <pre><code><span class="kw">from</span> sentinel <span class="kw">import</span> Program, Host
 
@@ -145,7 +149,7 @@ sentinel run timer.sen --allow-clock            <span class="cm"># may read the 
 
   <h2 id="next">Where it's going</h2>
   <p><b>Today:</b> the <code>sentinel</code> command line, a Python package, keys for files, clock and randomness, and functions an app may call with <code>export fn</code>.<br>
-  <b>Next:</b> the Python package on PyPI, a Node.js package, running in the browser, and network access limited to the hosts you allow.</p>
+  <b>Next:</b> the Python package on PyPI, a Node.js package so JavaScript apps can run untrusted code through Sentinel too, running in the browser, and network access limited to the hosts you allow.</p>
   <p>Sentinel is an early research prototype. It has not had an outside security audit yet. If you find a way to break it, please <a href="https://github.com/starklabsindia77/sentinel/security/advisories/new">report it privately</a>. Ideas and questions are welcome in <a href="https://github.com/starklabsindia77/sentinel/issues">issues</a>.</p>
 
   <footer>

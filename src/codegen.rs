@@ -351,6 +351,10 @@ struct Facts {
     lens: HashMap<String, i128>,
     /// Every name given a fact so far.
     seen: HashSet<String>,
+    /// Names whose value can never change once set: Int parameters, `let`s and loop counters that
+    /// are never assigned and are declared once. A test on one of these holds for as long as the
+    /// code it guards runs, so `narrowings` may use it.
+    fixed: HashSet<String>,
 }
 
 const FULL: (i128, i128) = (i64::MIN as i128, i64::MAX as i128);
@@ -400,6 +404,11 @@ fn facts(function: &Function) -> Facts {
     // would have two values, so it is taken to be unknown from then on.
     fn know(facts: &mut Facts, name: &str, range: (i128, i128), len: Option<i128>) {
         let again = !facts.seen.insert(name.to_string());
+        if again {
+            facts.fixed.remove(name);
+        } else {
+            facts.fixed.insert(name.to_string());
+        }
         facts.ranges.insert(name.to_string(), if again { FULL } else { range });
         match len {
             Some(len) if !again => facts.lens.insert(name.to_string(), len),
@@ -409,6 +418,9 @@ fn facts(function: &Function) -> Facts {
     let mut changed = HashSet::new();
     assigned(&function.body, &mut changed);
     let mut facts = Facts::default();
+    for param in function.params.iter().filter(|p| p.ty == "Int" && !changed.contains(p.name.as_str())) {
+        know(&mut facts, &param.name, FULL, None);
+    }
     walk(&function.body, &changed, &mut facts);
     facts
 }
@@ -452,6 +464,140 @@ fn exact_range(expr: &Expr, facts: &Facts) -> (i128, i128) {
     }
 }
 
+/// What `cond` being true (`holds`) or false tells about the ranges of the names it compares: for
+/// `x < e`, x lies below e's highest value, and so on. Only for `Facts::fixed` names, whose value
+/// the test saw is the value they keep; anything else gets nothing, and the checks stay.
+fn narrowings(cond: &Expr, holds: bool, facts: &Facts) -> Vec<(String, (i128, i128))> {
+    let Expr::Compare { op, left, right } = cond else { return Vec::new() };
+    let flip = |op: &str| match op {
+        "<" => ">",
+        "<=" => ">=",
+        ">" => "<",
+        ">=" => "<=",
+        "==" => "==",
+        _ => "!=",
+    };
+    let negate = |op: &str| match op {
+        "<" => ">=",
+        "<=" => ">",
+        ">" => "<=",
+        ">=" => "<",
+        "==" => "!=",
+        _ => "==",
+    };
+    let mut found = Vec::new();
+    for (name, other, op) in [(left, right, op.as_str()), (right, left, flip(op))] {
+        let Expr::Var(name) = &**name else { continue };
+        let Some(&(lo, hi)) = facts.ranges.get(name).filter(|_| facts.fixed.contains(name)) else { continue };
+        let (elo, ehi) = range(other, facts);
+        let (lo, hi) = match if holds { op } else { negate(op) } {
+            "<" => (lo, hi.min(ehi - 1)),
+            "<=" => (lo, hi.min(ehi)),
+            ">" => (lo.max(elo + 1), hi),
+            ">=" => (lo.max(elo), hi),
+            "==" => (lo.max(elo), hi.min(ehi)),
+            _ => continue,
+        };
+        // an empty range means the code is never reached; any range is then right, so keep the old
+        if lo <= hi {
+            found.push((name.clone(), (lo, hi)));
+        }
+    }
+    found
+}
+
+/// Narrows ranges for the code emitted next, remembering the old ones in `undo`.
+fn narrow(cx: &mut Cx, found: Vec<(String, (i128, i128))>, undo: &mut Vec<(String, (i128, i128))>) {
+    for (name, range) in found {
+        undo.push((name.clone(), cx.facts.ranges[&name]));
+        cx.facts.ranges.insert(name, range);
+    }
+}
+
+fn restore(cx: &mut Cx, undo: Vec<(String, (i128, i128))>) {
+    for (name, range) in undo.into_iter().rev() {
+        cx.facts.ranges.insert(name, range);
+    }
+}
+
+/// Whether running `stmts` always ends in a `return`, so code after them in the same block runs
+/// only when they are skipped.
+fn always_returns(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Return(_) => true,
+        StmtKind::If { then_body: a, else_body: b, .. } | StmtKind::Match { ok_body: a, err_body: b, .. } => always_returns(a) && always_returns(b),
+        _ => false,
+    })
+}
+
+/// The parts of a fib-like function that `emit_function` may compile as one call plus a loop:
+///
+/// ```text
+/// fn f(n: Int) -> Int:
+///     if n < K:             (or n <= K)
+///         return n          (or a literal, which is never negative)
+///     return f(n - a) + f(n - b)    (literals a, b >= 1)
+/// ```
+///
+/// with no keys and nothing else in it, so it is pure. It qualifies only when the recursion can
+/// never reach a negative base: it recurses when n >= t (t = K, or K + 1 for <=), and t >= a, b
+/// means every recursive call gets at least 0. Then every value the sum adds up is at least 0, so
+/// adding them in another order traps on overflow exactly when the original does, and otherwise
+/// gives the same total. A call with n < t at the top returns its base and adds nothing.
+struct SelfSum<'a> {
+    param: &'a str,
+    cond: &'a Expr,
+    base: &'a Expr,
+    first: &'a Expr,
+    next: &'a Expr,
+}
+
+fn self_sum(function: &Function) -> Option<SelfSum<'_>> {
+    let [param] = function.params.as_slice() else { return None };
+    if param.ty != "Int" || function.return_type.as_deref() != Some("Int") || !function.uses.is_empty() {
+        return None;
+    }
+    let n = param.name.as_str();
+    let [guard, last] = function.body.as_slice() else { return None };
+    let StmtKind::If { cond, then_body, else_body } = &guard.kind else { return None };
+    let Expr::Compare { op, left, right } = cond else { return None };
+    let (Expr::Var(x), Expr::Int(k)) = (&**left, &**right) else { return None };
+    let t = match op.as_str() {
+        "<" => *k as i128,
+        "<=" => *k as i128 + 1,
+        _ => return None,
+    };
+    let ([then], true) = (then_body.as_slice(), else_body.is_empty()) else { return None };
+    let StmtKind::Return(base) = &then.kind else { return None };
+    let StmtKind::Return(Expr::Binary { op: '+', left: first, right: second }) = &last.kind else { return None };
+    // f(n - c) with a literal c >= 1: returns c
+    let step = |call: &Expr| -> Option<i128> {
+        let Expr::Call { name, args } = call else { return None };
+        let [Expr::Binary { op: '-', left, right }] = args.as_slice() else { return None };
+        match (&**left, &**right) {
+            (Expr::Var(m), Expr::Int(c)) if name == &function.name && m == n && *c >= 1 => Some(*c as i128),
+            _ => None,
+        }
+    };
+    let (a, b) = (step(first)?, step(second)?);
+    let base_ok = match base {
+        Expr::Var(m) => m == n,
+        Expr::Int(c) => *c >= 0,
+        _ => false,
+    };
+    let Expr::Call { args, .. } = &**second else { return None };
+    (x == n && base_ok && t >= a.max(b)).then_some(SelfSum { param: n, cond, base, first, next: &args[0] })
+}
+
+/// `acc + x` with acc and x on the stack, checked unless a dev-only bench build turns checks off.
+fn add_checked(cx: &mut Cx) -> String {
+    if crate::bench("SENTINEL_BENCH_NO_OVERFLOW").is_some() {
+        "i64.add\n    ".into()
+    } else {
+        format!("{CHECKED_ADD}{}\n    ", checked_end(at(cx)))
+    }
+}
+
 /// `a - a / m * m` (the remainder, as Sentinel has no `%`) for one name `a` and a constant
 /// `m >= 1`: returns m. Neither its `*` nor its `-` can overflow, whatever `a` is.
 fn remainder(expr: &Expr) -> Option<i128> {
@@ -472,7 +618,8 @@ fn fits(expr: &Expr, facts: &Facts) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    /// Tests set this to compile with every check kept, to compare against the analysis.
+    /// Tests set this to compile with every check kept, and no call turned into a loop (see
+    /// `SelfSum`), to compare against the analysis.
     pub static KEEP_CHECKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -576,7 +723,29 @@ fn emit_function(function: &Function, export: bool, cx: &mut Cx) -> Result<Strin
         locals.push_str(" (local $rt.mark i32)");
         body.push_str("global.get $rt.heap\n    local.set $rt.mark\n    ");
     }
-    emit_block(&function.body, cx, &mut locals, &mut body)?;
+    match self_sum(function).filter(|_| !keep_checks()) {
+        // f(n - a) + f(n - b) as a call and a loop: acc + f(n - a), then n - b, and again, until
+        // the base, which returns acc + base. See `SelfSum` for why the result and traps are the same.
+        Some(SelfSum { param, cond, base, first, next }) => {
+            locals.push_str(" (local $rt.acc i64)");
+            body.push_str("loop $rt.again\n    ");
+            emit_expr(cond, cx, &mut body)?;
+            body.push_str("if\n    local.get $rt.acc\n    ");
+            emit_expr(base, cx, &mut body)?;
+            body.push_str(&add_checked(cx));
+            body.push_str("return\n    end\n    ");
+            let mut undo = Vec::new();
+            narrow(cx, narrowings(cond, false, &cx.facts), &mut undo);
+            body.push_str("local.get $rt.acc\n    ");
+            emit_expr(first, cx, &mut body)?;
+            body.push_str(&add_checked(cx));
+            body.push_str("local.set $rt.acc\n    ");
+            emit_expr(next, cx, &mut body)?;
+            restore(cx, undo);
+            body.push_str(&format!("local.set ${param}\n    br $rt.again\n    end\n    "));
+        }
+        None => emit_block(&function.body, cx, &mut locals, &mut body)?,
+    }
     if cx.frees && function.return_type.is_none() {
         body.push_str(FREE_FRAME);
     }
@@ -632,6 +801,8 @@ const FREE_FRAME: &str = "local.get $rt.mark\n    global.set $rt.heap\n    ";
 
 // Wasm locals must be declared at the top of the function, so blocks collect them into `locals`.
 fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String) -> Result<(), String> {
+    // ranges narrowed by an `if` that returns hold until this block ends
+    let mut undo = Vec::new();
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::Let { name, value, .. } => {
@@ -661,12 +832,24 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
                 out.push_str("return\n    ");
             }
             StmtKind::If { cond, then_body, else_body } => {
+                let (yes, no) = (narrowings(cond, true, &cx.facts), narrowings(cond, false, &cx.facts));
                 emit_expr(cond, cx, out)?;
                 out.push_str("if\n    ");
+                let mut inner = Vec::new();
+                narrow(cx, yes.clone(), &mut inner);
                 emit_block(then_body, cx, locals, out)?;
+                restore(cx, std::mem::take(&mut inner));
                 out.push_str("else\n    ");
+                narrow(cx, no.clone(), &mut inner);
                 emit_block(else_body, cx, locals, out)?;
+                restore(cx, inner);
                 out.push_str("end\n    ");
+                // The rest of this block runs only if the branch that returns was not taken.
+                match (always_returns(then_body), always_returns(else_body)) {
+                    (true, false) => narrow(cx, no, &mut undo),
+                    (false, true) => narrow(cx, yes, &mut undo),
+                    _ => {}
+                }
             }
             StmtKind::Match { value, ok_name, ok_body, err_name, err_body } => {
                 // `.` can't appear in a Sentinel name, so the cell's local never clashes.
@@ -743,6 +926,7 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
             }
         }
     }
+    restore(cx, undo);
     Ok(())
 }
 

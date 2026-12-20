@@ -186,9 +186,15 @@ fn run(wat: &str, name: &str, args: &[i64], host: Host) -> Result<i64, String> {
 }
 
 /// Like `run`, but also returns what the program printed.
-fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Result<(i64, String), String> {
-    let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
+fn run_with_output(wat: &str, name: &str, args: &[i64], host: Host) -> Result<(i64, String), String> {
     let started = std::time::Instant::now();
+    let (engine, module) = load(wat)?;
+    call(&engine, &module, name, args, host, started)
+}
+
+/// Compiles a module once, for `call` to run any number of times.
+fn load(wat: &str) -> Result<(Engine, Module), String> {
+    let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
     let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
     let mut config = Config::new();
     config.consume_fuel(fuel);
@@ -221,17 +227,24 @@ fn run_with_output(wat: &str, name: &str, args: &[i64], mut host: Host) -> Resul
     if let Some(path) = bench("SENTINEL_BENCH_CWASM").filter(|path| !std::path::Path::new(path).exists()) {
         std::fs::write(path, module.serialize().map_err(rt)?).map_err(|e| e.to_string())?;
     }
+    Ok((engine, module))
+}
+
+/// Runs `name` in a fresh instance of a module from `load`, with its own store and limits.
+fn call(engine: &Engine, module: &Module, name: &str, args: &[i64], mut host: Host, started: std::time::Instant) -> Result<(i64, String), String> {
+    let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
+    let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
     let compiled = started.elapsed();
-    let mut linker = Linker::new(&engine);
+    let mut linker = Linker::new(engine);
     host::link(&mut linker).map_err(rt)?;
     host.start();
     let max_fuel = host.max_fuel;
-    let mut store = Store::new(&engine, host);
+    let mut store = Store::new(engine, host);
     store.limiter(|host| host);
     if fuel {
         store.set_fuel(max_fuel).map_err(rt)?;
     }
-    let instance = linker.instantiate(&mut store, &module).map_err(|e| runtime_error(e, max_fuel, None))?;
+    let instance = linker.instantiate(&mut store, module).map_err(|e| runtime_error(e, max_fuel, None))?;
     let func = instance
         .get_func(&mut store, name)
         .ok_or_else(|| format!("runtime: no export named '{}'", name))?;
@@ -973,6 +986,98 @@ mod tests {
         assert_eq!(checks_in(&words.replace("ws[k - k / 5 * 5]", "ws[n - n / 5 * 5]"), "f").1, 1);
         assert!(compile_and_run(&words.replace("ws[k - k / 5 * 5]", "ws[n - n / 5 * 5]").replace("range(0, n)", "range(0, 1)"), "f", &[-3]).unwrap_err().contains("unreachable"));
         assert_eq!(checks_in(&words.replace("        t = t", "        ws = [1]\n        t = t"), "f").1, 1);
+    }
+
+    #[test]
+    fn guards_narrow_names_that_never_change() {
+        let f = |body: &str| format!("fn f(n: Int) -> Int:\n{body}");
+        let overflow = Err("runtime: in function 'f': integer overflow".to_string());
+        // After `if n < 2: return ...`, n >= 2, so n - 1 - 1 can't overflow.
+        let early = f("    if n < 2:\n        return n\n    return n - 1 - 1\n");
+        assert_eq!(checks_in(&early, "f"), (0, 0));
+        for n in [i64::MIN, -1, 1, 2, i64::MAX] {
+            assert_eq!(compile_and_run(&early, "f", &[n]), Ok(if n < 2 { n } else { n - 2 }), "{n}");
+        }
+        // Inside the branch the test holds, and in an else it fails.
+        assert_eq!(checks_in(&f("    if n >= 2:\n        return n - 2\n    return 0\n"), "f"), (0, 0));
+        assert_eq!(checks_in(&f("    if n < 2:\n        return n + 1\n    else:\n        return n - 2\n"), "f"), (0, 0));
+        // The wrong branch: after `if n > 2: return`, n <= 2, and n - 1 may still overflow.
+        let wrong = f("    if n > 2:\n        return n\n    return n - 1\n");
+        assert_eq!(checks_in(&wrong, "f"), (1, 0));
+        assert_eq!(compile_and_run(&wrong, "f", &[i64::MIN]), overflow);
+        // A then-branch that doesn't return tells nothing about the code after the if.
+        let falls = f("    let t = 0\n    if n < 2:\n        t = 1\n    return n - 1 + t\n");
+        assert_eq!(checks_in(&falls, "f"), (2, 0));
+        assert_eq!(compile_and_run(&falls, "f", &[i64::MIN]), overflow);
+        // A name that is assigned anywhere is never narrowed.
+        // (A parameter can't be assigned at all.)
+        assert!(check_source(&f("    if n < 2:\n        return 0\n    n = 0 - 9223372036854775807 - 1\n    return n - 1\n")).is_err());
+        let assigned = f("    let m = n\n    if m < 2:\n        return 0\n    for i in range(0, 1):\n        m = 0 - 9223372036854775807 - 1\n    return m - 1\n");
+        assert_eq!(compile_and_run(&assigned, "f", &[5]), overflow);
+        assert_eq!(checks_in(&assigned, "f"), (1, 0));
+        // A never-assigned let is narrowed like a parameter.
+        assert_eq!(checks_in(&f("    let m = n\n    if m < 2:\n        return 0\n    return m - 2\n"), "f"), (0, 0));
+        // The narrowing ends with the block it was made in.
+        let nested = "fn f(n: Int, c: Int) -> Int:\n    if c > 0:\n        if n < 2:\n            return 0\n        return n - 1\n    return n - 1\n";
+        assert_eq!(checks_in(nested, "f"), (1, 0));
+        assert_eq!(compile_and_run(nested, "f", &[i64::MIN, 0]), overflow);
+        assert_eq!(compile_and_run(nested, "f", &[i64::MIN, 1]), Ok(0));
+        // At the i64 edges: n <= MAX - 2 lets n + 2 through but not n + 3; n >= MIN + 1 lets n - 1 through.
+        let top = |add: i64| f(&format!("    if n > 9223372036854775805:\n        return 0\n    return n + {add}\n"));
+        assert_eq!(checks_in(&top(2), "f"), (0, 0));
+        assert_eq!(compile_and_run(&top(2), "f", &[i64::MAX - 2]), Ok(i64::MAX));
+        assert_eq!(checks_in(&top(3), "f"), (1, 0));
+        assert_eq!(compile_and_run(&top(3), "f", &[i64::MAX - 2]), overflow);
+        let bottom = |bound: &str| f(&format!("    if n < {bound}:\n        return 0\n    return n - 1\n"));
+        assert_eq!(checks_in(&bottom("0 - 9223372036854775807"), "f"), (0, 0));
+        assert_eq!(compile_and_run(&bottom("0 - 9223372036854775807"), "f", &[i64::MIN + 1]), Ok(i64::MIN));
+        assert_eq!(checks_in(&bottom("0 - 9223372036854775807 - 1"), "f"), (1, 0));
+        assert_eq!(compile_and_run(&bottom("0 - 9223372036854775807 - 1"), "f", &[i64::MIN]), overflow);
+        // Both sides of a comparison can be names; `==` pins one to the other's range.
+        assert_eq!(checks_in("fn f(a: Int, b: Int) -> Int:\n    if b > 9:\n        return 0\n    if a > b:\n        return 0\n    return a + 9223372036854775798\n", "f"), (0, 0));
+        assert_eq!(checks_in(&f("    if n == 5:\n        return n * n\n    return 0\n"), "f"), (0, 0));
+        assert_eq!(checks_in(&f("    if n != 5:\n        return 0\n    return n * n\n"), "f"), (0, 0));
+        assert_eq!(checks_in(&f("    if n != 5:\n        return n * n\n    return 0\n"), "f"), (1, 0));
+        // A loop counter, or a let made in the pass, is narrowed for the rest of that pass.
+        let pass = "fn f(n: Int) -> Int:\n    let t = 0\n    for i in range(0 - 3, n):\n        let k = i\n        if k > 5:\n            return t\n        t = k + 9223372036854775802\n    return t\n";
+        assert_eq!(checks_in(pass, "f"), (0, 0));
+        assert_eq!(compile_and_run(pass, "f", &[3]), Ok(i64::MAX - 3));
+        assert_eq!(compile_and_run(pass, "f", &[100]), Ok(i64::MAX));
+    }
+
+    #[test]
+    fn fib_like_recursion_becomes_a_loop_only_when_provably_the_same() {
+        let looped = |src: &str| super::compile(src, "f").unwrap().contains("loop $rt.again");
+        let fib = |guard: &str, base: &str, a: i64, b: i64| format!("fn f(n: Int) -> Int:\n    if {guard}:\n        return {base}\n    return f(n - {a}) + f(n - {b})\n");
+        // fib itself: one call and a loop, with only the two checked additions left.
+        let plain = fib("n < 2", "n", 1, 2);
+        assert!(looped(&plain));
+        assert_eq!(checks_in(&plain, "f"), (2, 0));
+        for (n, want) in [(i64::MIN, Ok(i64::MIN)), (-3, Ok(-3)), (0, Ok(0)), (1, Ok(1)), (2, Ok(1)), (10, Ok(55)), (30, Ok(832040))] {
+            assert_eq!(compile_and_run(&plain, "f", &[n]), want, "fib({n})");
+        }
+        // Overflow still traps: 2^62 + 2^62 is past MAX.
+        let big = fib("n < 2", "4611686018427387904", 1, 2);
+        assert!(looped(&big));
+        assert_eq!(compile_and_run(&big, "f", &[1]), Ok(1 << 62));
+        assert_eq!(compile_and_run(&big, "f", &[2]), Err("runtime: in function 'f': integer overflow".into()));
+        // Other guards and steps that still never reach a negative base.
+        assert!(looped(&fib("n <= 1", "n", 1, 2)));
+        assert!(looped(&fib("n < 3", "n", 3, 1)));
+        assert!(looped(&fib("n < 1", "1", 1, 1)));
+        // Kept as two calls: a base that can be negative (f(1) = f(0) + f(-1) = -1 here), another
+        // shape, another operator, another function called, a key.
+        let negative = fib("n < 1", "n", 1, 2);
+        assert!(!looped(&negative));
+        assert_eq!(compile_and_run(&negative, "f", &[1]), Ok(-1));
+        assert!(!looped(&fib("n < 2", "n", 1, 3)));
+        assert!(!looped(&fib("n > 2", "n", 1, 2)));
+        assert!(!looped(&fib("n < 2", "n - 1", 1, 2)));
+        assert!(!looped(&plain.replace(") + f(", ") - f(")));
+        assert!(!looped(&plain.replace(") + f(", ") * f(")));
+        assert!(!looped(&plain.replace("f(n - 1) +", "f(n + 1) +")));
+        assert!(!looped(&format!("fn g(n: Int) -> Int:\n    return n\n\n{}", plain.replace("+ f(", "+ g("))));
+        assert!(!looped("fn f(n: Int) -> Int uses Clock:\n    if n < 2:\n        return n\n    return f(n - 1) + f(n - 2)\n"));
     }
 
     #[test]

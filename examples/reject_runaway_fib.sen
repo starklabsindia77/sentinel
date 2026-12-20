@@ -1,4 +1,4 @@
-# fib(50) makes about 40 billion calls. The default fuel limit stops it within a second or two.
+# fib(50) needs about a trillion units of fuel. The default limit stops it within a second or two.
 # reject: in function 'fib': program ran out of fuel
 
 fn fib(n: Int) -> Int:

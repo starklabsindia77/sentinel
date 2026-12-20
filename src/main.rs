@@ -151,7 +151,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "record" | "true" | "false")
+    matches!(word, "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "break" | "record" | "true" | "false")
 }
 
 /// The standard library, in Sentinel; see the top of the file.

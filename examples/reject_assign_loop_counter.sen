@@ -1,0 +1,7 @@
+# A loop counter can't be assigned, so every loop runs the number of passes its range says.
+# reject: line 6: 'i' is a loop counter, which cannot be assigned
+
+fn main() -> Int:
+    for i in range(0, 10):
+        i = 100
+    return 0

@@ -1,0 +1,7 @@
+# The new value must have the type the name was declared with.
+# reject: line 6: 'count' was declared Int, so count = ... needs Int, found Text
+
+fn main() -> Int:
+    let count = 0
+    count = "many"
+    return count

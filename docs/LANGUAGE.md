@@ -42,10 +42,12 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `let name = expr` or `let name: Type = expr`
   - A name must be declared before it is used, and can't be declared twice in the same function, even in different branches.
   - A `let` inside an `if` branch is not visible after that branch.
+- `name = expr` gives a new value to a name made earlier with `let`. See [Assignment](#assignment).
 - `if cond:` … optionally followed by `else:` …. The condition must be `Bool`.
 - A call on its own line, like `print(t)`. Any value it returns is dropped. Nothing else may stand alone.
 - `match r:` with an `ok(name):` arm and then an `err(name):` arm. See [Result](#result).
 - `for i in range(start, end):` … See [Loops](#loops).
+- `break` leaves the innermost `for` loop. It is an error anywhere else.
 
 ## Expressions
 
@@ -63,7 +65,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 - `print(t)` writes `t` and a newline to the host's output. It needs no key, because the output goes only to the host, which decides what to do with it.
 - `Text` can be a parameter, return or `let` type.
 
-At runtime a Text is an `i32` pointer to `[len: i32][bytes]` in the module's memory. Literals live in a data segment; joined Texts come from a bump allocator. Nothing can change once it is made, so a value built inside a call or a loop pass can only leave it as the call's result. The allocator gives memory back at two points: at the end of each `for` pass, and when a function returns `Int`, `Bool`, a key, or nothing. A function returning Text, a List, a Result or a record keeps its scratch memory until one of those points comes around it. A long loop that builds Text therefore runs in flat memory (`examples/long_text_loop.sen`).
+At runtime a Text is an `i32` pointer to `[len: i32][bytes]` in the module's memory. Literals live in a data segment; joined Texts come from a bump allocator. Nothing can change once it is made, and assignment only changes a function's own names, so a value built inside a call can only leave it as the call's result, and one built in a loop pass only by being assigned to a name declared outside the loop. The allocator gives memory back at two points: at the end of each `for` pass (unless that loop assigns a Text, List, Result or record to a name from outside it; see [Loops](#loops)), and when a function returns `Int`, `Bool`, a key, or nothing. A function returning Text, a List, a Result or a record keeps its scratch memory until one of those points comes around it. A long loop that builds Text therefore runs in flat memory (`examples/long_text_loop.sen`).
 
 ```
 fn greet(name: Text) -> Text:
@@ -123,7 +125,7 @@ return xs[len(xs) - 1]
 - `len(xs)` gives the number of items as an `Int`, the same as `len` on `Text`.
 - `xs[i]` needs an `Int` index and gives the item's type.
 - **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
-- A list can't change after it is made: there is no assignment, append or item update. Lists have no `==`, `+` or `print`.
+- A list can't change after it is made: there is no append or item update. A `let` holding a list can be given a whole new list with `xs = [...]`. Lists have no `==`, `+` or `print`.
 - Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
 
 ## Records
@@ -156,13 +158,34 @@ for i in range(start, end):
 ```
 
 - `i` counts up by 1 from `start` while `i < end`. If `end <= start` the body never runs.
-- Both bounds must be `Int`. They are read once, before the first pass, and there is no assignment, so nothing can change `i` or the end. The number of passes is fixed when the loop starts: `end - start`, or zero.
-- `range(start, end)` is the only kind of loop. There is no `while` and no `break`: every loop has a bound the compiler can see. `return` inside the body leaves the function.
+- Both bounds must be `Int`. They are read once, before the first pass, and `i` can't be assigned, so the number of passes is at most `end - start` (or zero), fixed when the loop starts.
+- `break` leaves the innermost loop at once; the code after the loop runs next. `return` inside the body leaves the function.
+- `range(start, end)` is the only kind of loop. There is no `while`: to loop until something happens, use a `for` with a large enough range and `break` when it happens. Every loop has a bound the compiler can see, and the fuel limit stops one that runs too long.
 - `i` is visible only inside the body. Like a `let`, it can't reuse a name already declared in the function, and it isn't visible in its own bounds.
 - The body may run zero times, so a `return` inside a loop never counts as returning on every path. The function still needs a `return` after the loop.
 - Key rules are the same inside a loop as anywhere else.
-- With no assignment yet, a loop can't keep a running total. Use it for early returns and for calls like `print`, and use recursion to accumulate.
-- Memory a pass allocates (joined Text, lists, `read` results) is freed when the pass ends, so a long loop doesn't grow memory.
+- Memory a pass allocates (joined Text, lists, `read` results) is freed when the pass ends, so a long loop doesn't grow memory. The exception: a loop whose body assigns a Text, List, Result or record to a name declared outside that loop keeps each pass's memory until the loop's enclosing pass or function frees it, because that name still points into it. So `line = line + t` over many passes grows memory, bounded by `--max-memory`.
+
+```
+fn total(n: Int) -> Int:
+    let sum = 0
+    for i in range(1, n + 1):
+        sum = sum + i
+    return sum
+```
+
+## Assignment
+
+```
+let count = 0
+count = count + 1
+```
+
+- `name = expr` works only on a name made with `let`, in this function, that is visible here. Assignment never declares a new name: `total = 1` with no `let total` before it is "unknown name 'total'".
+- The new value must have the name's declared type: "'count' was declared Int, so count = ... needs Int, found Text".
+- Parameters, loop counters and match arm names can't be assigned. To change one, copy it first: `let new_n = n`.
+- A name holding a key or the Warden can never be assigned, not even to a key of the same kind, so keys can't be swapped or moved between names. Make a new `let` for the other key instead.
+- An assignment inside an `if` branch or a loop changes the name for the code after it too.
 
 ## Standard library
 
@@ -175,6 +198,10 @@ Every program can call these without defining them. They are written in Sentinel
 | `clamp(n: Int, low: Int, high: Int) -> Int` | none | `n`, kept between `low` and `high` |
 | `contains(xs: List(Int), n: Int) -> Bool` | none | whether `n` is in `xs` |
 | `contains_text(xs: List(Text), t: Text) -> Bool` | none | whether `t` is in `xs` |
+| `sum(xs: List(Int)) -> Int` | none | the items added up; 0 for `[]` |
+| `index_of(xs: List(Int), n: Int) -> Int` | none | the place of the first `n` in `xs`, or `-1` |
+| `repeat_text(t: Text, n: Int) -> Text` | none | `t` written `n` times; `""` if `n <= 0` |
+| `join(xs: List(Text), sep: Text) -> Text` | none | the items with `sep` between them: `join(["a", "b"], ", ")` is `"a, b"` |
 | `read_or(file: File, fallback: Text) -> Text` | `File` | the file's text, or `fallback` if it can't be read |
 
 - A helper that touches a key lists it in `uses`, so a caller of `read_or` must list `File`, the same as for `read`.

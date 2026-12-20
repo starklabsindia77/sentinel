@@ -1,0 +1,38 @@
+# Assignment: `name = value` gives a new value to a name made earlier with let.
+# The new value must have the type the let gave it. Parameters, loop counters, match names
+# and keys can't be assigned.
+# expect: total(4) = 10
+# expect: total(0) = 0
+# expect: largest() = 42
+# expect: count_long() = 2
+# prints: a-b-c
+
+fn total(n: Int) -> Int:
+    let sum = 0
+    for i in range(1, n + 1):
+        sum = sum + i
+    return sum
+
+fn largest() -> Int:
+    let xs = [7, 42, 3, 19]
+    let best = xs[0]
+    for i in range(1, len(xs)):
+        if xs[i] > best:
+            best = xs[i]
+    return best
+
+fn count_long() -> Int:
+    let words = ["hi", "hello", "yo", "greetings"]
+    let count = 0
+    for i in range(0, len(words)):
+        if len(words[i]) > 3:
+            count = count + 1
+    return count
+
+fn main() -> Int:
+    let parts = ["a", "b", "c"]
+    let line = parts[0]
+    for i in range(1, len(parts)):
+        line = line + "-" + parts[i]
+    print(line)
+    return 0

@@ -1,0 +1,53 @@
+name: PyPI
+
+# Builds sentinel-lang wheels (abi3, one per platform for CPython 3.9+) and publishes them to
+# PyPI with trusted publishing: PyPI trusts this workflow through OIDC, so no token is stored.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  # Build-only check on PRs that touch the package; publishing never runs for a PR.
+  pull_request:
+    paths: ["python/**", "src/**", "Cargo.toml", ".github/workflows/pypi.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64 }
+          - { os: ubuntu-latest, target: aarch64 }
+          - { os: macos-latest, target: aarch64 }
+          - { os: macos-latest, target: x86_64 }
+          - { os: windows-latest, target: x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: python
+          target: ${{ matrix.target }}
+          manylinux: auto
+          args: --release --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}
+          path: python/dist/*.whl
+
+  publish:
+    needs: wheels
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          merge-multiple: true
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

@@ -5,6 +5,8 @@ mod host;
 mod fmt;
 mod program;
 #[cfg(test)]
+mod oracle;
+#[cfg(test)]
 mod stress;
 
 pub use host::{Host, DEFAULT_FUEL, DEFAULT_MEMORY, DEFAULT_OUTPUT, MAX_MEMORY_MIB, MAX_OUTPUT_KIB};
@@ -29,8 +31,33 @@ enum Token {
     Dedent,
 }
 
+/// The longest program the compiler takes, so untrusted source can't use up the host's memory.
+const MAX_SOURCE: usize = 512 << 10;
+
+/// Compiling recurses to `MAX_DEPTH` (parser) and running uses up to 512 KiB of stack, and past the
+/// end of a stack the whole process dies. A host app's threads can be smaller than that, so
+/// both happen on a thread of our own. A panic ends that thread and comes back as an Err too.
+const STACK: usize = 8 << 20;
+
+fn on_own_stack<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, work);
+        let thread = thread.map_err(|e| format!("cannot start a thread: {e}"))?;
+        thread.join().map_err(|_| "internal error in Sentinel; please report it".to_string())
+    })
+}
+
+/// Characters that make source look different from what it does: control characters (a lone carriage
+/// return can hide a line), other line breaks, and the marks that reorder text (CVE-2021-42574).
+fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 /// Each token comes with the line it is on, so later stages can say where an error is.
 fn lex(source: &str) -> Result<Vec<(Token, usize)>, String> {
+    if source.len() > MAX_SOURCE {
+        return Err(format!("the program is {} bytes long, and the limit is {MAX_SOURCE}", source.len()));
+    }
     let mut tokens = Vec::new();
     let mut last_line = 1;
     let mut indents: Vec<usize> = vec![0];
@@ -40,9 +67,17 @@ fn lex(source: &str) -> Result<Vec<(Token, usize)>, String> {
         last_line = line_no;
         let trimmed = line.trim_start_matches(' ');
 
+        if let Some(c) = line.chars().find(|&c| hidden(c)) {
+            return Err(format!("line {line_no}: hidden character U+{:04X} is not allowed, even in a comment or string", c as u32));
+        }
         // Blank and comment-only lines do not change indentation.
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        let text = line.trim_start();
+        if text.is_empty() || text.starts_with('#') {
             continue;
+        }
+        // A tab would look like indentation but count as none.
+        if trimmed.starts_with('\t') {
+            return Err(format!("line {line_no}: indent with spaces, not tabs"));
         }
 
         let width = line.len() - trimmed.len();
@@ -207,6 +242,8 @@ fn load(wat: &str) -> Result<(Engine, Module), String> {
     let rt = |e: wasmtime::Error| format!("runtime: {:#}", e);
     let fuel = bench("SENTINEL_BENCH_NO_FUEL").is_none();
     let mut config = Config::new();
+    // One function at a time: on every core at once, hostile source took several times the memory.
+    config.parallel_compilation(false);
     config.consume_fuel(fuel);
     // Checked `*` uses `i64.mul_wide_s` (see CHECKED_MUL in codegen); on by default, stated here.
     config.wasm_wide_arithmetic(true);
@@ -398,7 +435,7 @@ pub fn cli(args: &[String]) -> Result<String, String> {
         }
     }
     let source = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {}", file, e))?;
-    compile_and_run_output(&source, "main", &[], host).map(|(_, out)| out)
+    on_own_stack(|| compile_and_run_output(&source, "main", &[], host))?.map(|(_, out)| out)
 }
 
 #[cfg(test)]

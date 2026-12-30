@@ -5,16 +5,16 @@ use crate::{check_source, compile, run};
 use crate::host::Host;
 
 /// xorshift64: small, seeded, no dependency.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }
@@ -761,4 +761,125 @@ fn exports_reach_no_inner_function_and_smuggle_no_key() {
     for name in ["inner", "size", "when", "call_home", "twice"] {
         assert_eq!(wat.contains(&format!("(export \"{name}\")")), name != "inner", "{name}");
     }
+}
+
+/// Work the host does for a program must meet the limits too: each of these once hung, ran for
+/// hours or used memory far past its limit.
+#[test]
+fn host_calls_meet_the_limits() {
+    let tmp = std::env::temp_dir().join(format!("sentinel-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dir = tmp.to_str().unwrap().replace('\\', "/");
+    std::fs::File::create(tmp.join("huge")).unwrap().set_len(8 << 30).unwrap();
+    std::fs::write(tmp.join("small"), "x").unwrap();
+    // `body` runs with every key, 4 MiB of memory and enough fuel for a few hundred reads.
+    let run = |body: &str| {
+        let mut host = Host::allowing_file(&tmp).allow_clock().allow_random();
+        host.max_memory = 4 << 20;
+        host.max_fuel = 100_000_000;
+        let src = format!("fn main(warden: Warden) uses File, Clock, Random:\n    let f = file_key(warden)\n{body}");
+        crate::compile_and_run_output(&src, "main", &[], host).map(|(_, out)| out)
+    };
+    let show = |path: &str| format!("    match read(f, \"{path}\"):\n        ok(t):\n            print(\"read\")\n        err(e):\n            print(e)\n");
+    let forever = |call: &str| format!("    for i in range(0, 9223372036854775807):\n        let r = {call}\n");
+
+    assert_eq!(run(&show(&format!("{dir}/small"))).unwrap(), "read\n");
+    // An 8 GiB file under a 4 MiB limit: only that much of it is ever read.
+    assert!(run(&show(&format!("{dir}/huge"))).unwrap_err().contains("out of memory (limit 4 MiB"));
+    // Reading a pipe with no writer would wait for ever.
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(tmp.join("pipe")).status().unwrap().success());
+        assert_eq!(run(&show(&format!("{dir}/pipe"))).unwrap(), "not a regular file\n");
+        assert_eq!(run(&show(&dir)).unwrap(), "not a regular file\n");
+    }
+    assert_eq!(run(&show(&"a/".repeat(3000))).unwrap(), "path is longer than 4096 bytes\n");
+    for call in [format!("read(f, \"{dir}/small\")"), "read(f, \"/no/such\")".into(), "now(clock_key(warden))".into(), "roll(random_key(warden))".into(), "file_key(warden)".into()] {
+        let started = std::time::Instant::now();
+        let err = run(&forever(&call)).unwrap_err();
+        assert!(err.contains("in function 'main': program ran out of fuel"), "{call}: {err}");
+        assert!(started.elapsed().as_secs() < 20, "{call} ran for {:?}", started.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Another process swaps an allowed directory for a link to a secret one, over and over, while a
+/// program reads through it. The secret must never come back, however the timing falls.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_directory_swapped_for_a_link_never_leaks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = std::env::temp_dir().join(format!("sentinel-swap-{}", std::process::id()));
+    for (dir, text) in [("allowed/sub", "fine"), ("secret", "SECRET")] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+        std::fs::write(tmp.join(dir).join("a.txt"), text).unwrap();
+    }
+    std::os::unix::fs::symlink(tmp.join("secret"), tmp.join("link")).unwrap();
+    let (sub, link, aside) = (tmp.join("allowed/sub"), tmp.join("link"), tmp.join("aside"));
+    let done = AtomicBool::new(false);
+    let mut host = Host::allowing_file(tmp.join("allowed"));
+    host.start();
+    let path = sub.join("a.txt");
+    let (mut fine, mut refused) = (0, 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                std::fs::rename(&sub, &aside).unwrap();
+                std::fs::rename(&link, &sub).unwrap();
+                std::fs::rename(&sub, &link).unwrap();
+                std::fs::rename(&aside, &sub).unwrap();
+            }
+        });
+        let started = std::time::Instant::now();
+        let mut leaked = false;
+        while !leaked && started.elapsed().as_secs() < 3 {
+            match host.read_path(path.to_str().unwrap()) {
+                Ok(bytes) if bytes == b"fine" => fine += 1,
+                Ok(_) => leaked = true,
+                Err(_) => refused += 1,
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        assert!(!leaked, "read a file outside the allowed directory after {fine} good reads");
+    });
+    assert!(fine > 0 && refused > 0, "the swap never got in the way: {fine} read, {refused} refused");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Compiling untrusted source is bounded, and source can't look different from what it does.
+#[test]
+fn oversized_and_misleading_source_is_rejected() {
+    let rejects = |src: &str, want: &str| {
+        let err = check_source(src).unwrap_err();
+        assert!(err.contains(want), "{err}");
+    };
+    let body = |lines: usize| format!("fn main() -> Int:\n    let x = 1\n{}    return x\n", "    x = x + 1\n".repeat(lines));
+    assert!(check_source(&body(3_000)).is_ok());
+    rejects(&body(4_000), "function 'main' is too long");
+    rejects(&"#\n".repeat(300_000), "the limit is 524288");
+    for c in ['\u{202E}', '\u{2066}', '\u{2028}', '\u{1b}', '\u{0}', '\r', '\u{85}'] {
+        for src in [format!("# note{c}x\nfn main():\n    print(\"a\")\n"), format!("fn main():\n    print(\"a{c}b\")\n"), format!("fn main():\n    print(\"a\") #{c}x\n")] {
+            rejects(&src, &format!("hidden character U+{:04X}", c as u32));
+        }
+    }
+    rejects("fn main():\n\tprint(\"a\")\n", "line 2: indent with spaces, not tabs");
+    rejects("fn main() -> Int:\n    if true:\n        return 1\n    \treturn 2\n", "line 4: indent with spaces, not tabs");
+    // Windows line endings, tabs elsewhere and other languages' text are all fine.
+    assert!(check_source("fn main():\r\n    print(\"नमस्ते\tשלום\")\t# हाँ\r\n\t\r\n").is_ok());
+}
+
+/// Running off the end of a small thread's stack would kill the host process.
+#[test]
+fn small_host_threads_are_safe() {
+    use crate::{CallError, Program, Value};
+    let deep = format!("export fn f(x: Int) -> Int:\n    return {}x{}\n", "f(".repeat(190), ")".repeat(190));
+    let endless = "export fn f(x: Int) -> Int:\n    return 1 + f(x + 1)\n";
+    let thread = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+        assert!(Program::compile(&deep).is_ok());
+        match Program::compile(endless).unwrap().call("f", Host::default(), &[Value::Int(1)]) {
+            Err(CallError::Runtime(e)) => assert!(e.contains("call stack exhausted"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    });
+    thread.unwrap().join().unwrap();
 }

@@ -172,6 +172,15 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $b
     i32.load
     local.set $lb
+    ;; two 2 GiB Texts would wrap the length to 0
+    local.get $la
+    local.get $lb
+    i32.add
+    local.get $la
+    i32.lt_u
+    if
+      unreachable
+    end
     local.get $la
     local.get $lb
     i32.add

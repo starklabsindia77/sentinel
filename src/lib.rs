@@ -762,11 +762,14 @@ mod tests {
         assert!(ok("fn f(xs: List(Int)) -> Int:\n    return xs[true]\n").is_err());
         assert!(ok("fn f(xs: List(Int)) -> Text:\n    return xs[0]\n").is_err());
         assert!(ok("fn f(n: Int) -> Int:\n    return n[0]\n").is_err());
-        // No lists of lists or Results, no Results of lists, and no ==, + or print on a list.
+        // A Result can hold a list. No lists of lists or Results, and no ==, + or print on a list.
+        ok("fn f() -> Result(List(Int)):\n    return ok([])\n").unwrap();
+        ok("fn f() -> Int:\n    let r = ok([1])\n    return 0\n").unwrap();
+        assert!(ok("fn f(xs: List(List(Int))) -> Int:\n    return 0\n").unwrap_err().contains("put the inner List in a record"));
+        assert!(ok("fn f() -> Int:\n    let xs = [[1]]\n    return 0\n").unwrap_err().contains("put the inner List in a record"));
         assert!(ok("fn f(xs: List(List(Int))) -> Int:\n    return 0\n").is_err());
         assert!(ok("fn f(xs: List(Result(Int))) -> Int:\n    return 0\n").is_err());
         assert!(ok("fn f() -> Int:\n    let xs = [ok(1)]\n    return 0\n").is_err());
-        assert!(ok("fn f() -> Int:\n    let r = ok([1])\n    return 0\n").is_err());
         assert!(ok("fn f(a: List(Int), b: List(Int)) -> Bool:\n    return a == b\n").is_err());
         assert!(ok("fn f(a: List(Int)) -> Int:\n    let b = a + a\n    return 0\n").is_err());
         assert!(ok("fn f(a: List(Text)) -> Int:\n    print(a)\n    return 0\n").is_err());
@@ -890,14 +893,55 @@ mod tests {
         assert!(ok(&format!("{point}fn P() -> Int:\n    return 0\n")).is_err());
         assert!(ok("record Int:\n    x: Int\n\nfn f() -> Int:\n    return 0\n").is_err());
         assert!(ok("record R:\n    x: Int\n    x: Bool\n\nfn f() -> Int:\n    return 0\n").is_err());
-        // Fields hold Int, Bool or Text only; records don't go in Lists or Results, and have no ==.
-        assert!(ok(&format!("{point}record Q:\n    p: P\n\nfn f() -> Int:\n    return 0\n")).is_err());
-        assert!(ok(&format!("{point}fn f(l: List(P)) -> Int:\n    return 0\n")).is_err());
-        assert!(ok(&format!("{point}fn f() -> Int:\n    let r = ok(P(1, true))\n    return 0\n")).is_err());
+        // Records go in records, Lists and Results, keep their own type there, and have no ==.
+        ok(&format!("{point}record Q:\n    p: P\n    ps: List(P)\n\nfn f(q: Q) -> Int:\n    return q.p.x + q.ps[0].x\n")).unwrap();
+        ok(&format!("{point}fn f() -> Result(List(P)):\n    return ok([P(1, true)])\n")).unwrap();
+        let q = "record Q:\n    x: Int\n    ok: Bool\n\n";
+        assert!(ok(&format!("{point}{q}fn f() -> List(P):\n    return [Q(1, true)]\n")).unwrap_err().contains("expected List(P), found List(Q)"));
+        assert!(ok(&format!("{point}{q}fn f() -> Int:\n    return len([P(1, true), Q(1, true)])\n")).unwrap_err().contains("must all be P, found Q"));
+        assert!(ok(&format!("{point}{q}fn f() -> Result(P):\n    return ok(Q(1, true))\n")).is_err());
+        // A field's record is declared above, so no record can hold itself, directly or in a circle.
+        let rejects = |src: &str, want: &str| {
+            let err = ok(&format!("{src}\nfn f() -> Int:\n    return 0\n")).unwrap_err();
+            assert!(err.contains(want), "{err}");
+        };
+        rejects("record R:\n    r: R\n", "cannot contain itself");
+        rejects("record R:\n    rs: List(R)\n", "cannot contain itself");
+        rejects("record A:\n    b: B\n\nrecord B:\n    a: List(A)\n", "'B', which must be declared above it");
+        rejects("record R:\n    r: Result(Int)\n", "a record field can hold");
+        rejects("record R:\n    r: Nope\n", "a record field can hold");
+        // 32 records deep is the limit; List(..) around one doesn't get past it.
+        let chain = |n: usize| (1..n).fold("record R0:\n    n: Int\n".to_string(), |s, i| format!("{s}\nrecord R{i}:\n    r: List(R{})\n", i - 1));
+        ok(&format!("{}\nfn f() -> Int:\n    return 0\n", chain(32))).unwrap();
+        rejects(&chain(33), "nests records more than 32 deep");
         assert!(ok(&format!("{point}fn f(a: P, b: P) -> Bool:\n    return a == b\n")).is_err());
         let src = format!("record T:\n    a: Int\n    s: Text\n    b: Bool\n\nfn make(n: Int) -> T:\n    return T(n, \"abc\", n > 0)\n\nfn f(n: Int) -> Int:\n    let t = make(n)\n    if t.b:\n        return t.a + len(t.s) + len(make(0).s)\n    return t.a\n");
         assert_eq!(compile_and_run(&src, "f", &[5]), Ok(11));
         assert_eq!(compile_and_run(&src, "f", &[-2]), Ok(-2));
+    }
+
+    /// Nested data lives in the same freed-in-bulk memory as Text, so check nothing dangles or leaks.
+    #[test]
+    fn nested_data_outlives_what_made_it_and_is_freed_with_its_pass() {
+        let src = "record Item:\n    name: Text\n    cents: Int\n    paid: Bool\n\nrecord Order:\n    first: Item\n    items: List(Item)\n    tags: List(Text)\n\n\
+            fn item(n: Int) -> Item:\n    return Item(\"item\" + \"-x\", n * 100, n % 2 == 0)\n\n\
+            fn order(n: Int) -> Order:\n    let i = item(n)\n    return Order(i, [i, item(n + 1), Item(\"last\", 7, true)], [i.name, \"b\"])\n\n\
+            fn find(o: Order, cents: Int) -> Result(Item):\n    for i in range(0, len(o.items)):\n        if o.items[i].cents == cents:\n            return ok(o.items[i])\n    return err(\"none\")\n\n\
+            fn total(o: Order) -> Int:\n    let t = 0\n    for i in range(0, len(o.items)):\n        if o.items[i].paid:\n            t = t + o.items[i].cents\n    return t\n\n";
+        let run = |body: &str, n: i64| {
+            let mut host = Host::default();
+            host.max_memory = 1 << 16;
+            compile_and_run_with(&format!("{src}fn f(n: Int) -> Int:\n{body}"), "f", &[n], host)
+        };
+        assert_eq!(run("    return total(order(n))\n", 4), Ok(407));
+        assert_eq!(run("    return len(order(n).items[0].name + order(n).tags[1] + order(n).first.name)\n", 4), Ok(13));
+        assert_eq!(run("    match find(order(4), n):\n        ok(i):\n            return i.cents + len(i.name)\n        err(e):\n            return -len(e)\n", 500), Ok(506));
+        assert_eq!(run("    match find(order(4), n):\n        ok(i):\n            return i.cents + len(i.name)\n        err(e):\n            return -len(e)\n", 1), Ok(-4));
+        assert!(run("    return order(1).items[n].cents\n", 3).is_err());
+        // 100,000 orders fit in one 64 KiB page, because each pass frees its own.
+        assert_eq!(run("    let t = 0\n    for i in range(0, n):\n        let o = order(i)\n        t = t + len(o.items) + len(o.items[1].name)\n    return t\n", 100_000), Ok(900_000));
+        // One kept from an inner pass is whole after later passes have reused the memory around it.
+        assert_eq!(run("    let kept = item(1)\n    for i in range(0, n):\n        let o = order(i)\n        if i == 3:\n            kept = o.items[1]\n    let junk = order(9)\n    return kept.cents + len(kept.name)\n", 20), Ok(406));
     }
 
     #[test]

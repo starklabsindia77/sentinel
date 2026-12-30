@@ -82,8 +82,8 @@ A key parameter (`file: File`, `clock: Clock`, ...) is not an argument. For ever
 | `Int` | `int` within 64 bits (else `OverflowError`); not `bool` | `int` |
 | `Bool` | `bool` | `bool` |
 | `Text` | `str` | `str` |
-| `List(Int)`, `List(Bool)`, `List(Text)` | `list` or `tuple` | `list` |
-| a record | `dict` with exactly the record's field names | `dict` |
+| `List(T)` | `list` or `tuple` of values that fit `T` | `list` |
+| a record | `dict` with exactly the record's field names, whose values can be lists and dicts too | `dict` |
 
 A value that doesn't fit the parameter raises `TypeError` before the program runs.
 

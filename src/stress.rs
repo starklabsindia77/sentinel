@@ -158,6 +158,8 @@ fn deep_nesting_is_an_error_not_a_crash() {
     }
     cases.extend([
         format!("fn main() -> Int:\n    return {}1\n", "-".repeat(n)),
+        format!("fn f(x: {}Int{}) -> Int:\n    return 0\n", "List(".repeat(n), ")".repeat(n)),
+        format!("record R:\n    x: {}Int{}\n", "Result(".repeat(n), ")".repeat(n)),
         format!("fn main() -> Bool:\n    return {}true\n", "not ".repeat(n)),
         format!("fn main() -> Bool:\n    return true{}\n", " and true".repeat(n)),
         format!("fn main() -> Bool:\n    return true{}\n", " or true and true".repeat(n)),
@@ -204,8 +206,8 @@ fn key_bypass_attempts_are_rejected() {
         ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f, \"x\")\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n".into()),
         // a key can't go in a List, by type, literal, or mixed in with Ints, and an item is never a key
-        ("List can hold Int, Bool or Text, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
-        ("List can hold Int, Bool or Text, not 'Warden'", "fn main(warden: Warden) -> List(Warden):\n    return [warden]\n".into()),
+        ("List can hold Int, Bool, Text or a record, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
+        ("List can hold Int, Bool, Text or a record, not 'Warden'", "fn main(warden: Warden) -> List(Warden):\n    return [warden]\n".into()),
         ("not File", format!("{main_file}    let l = [file_key(warden)]\n    return 0\n")),
         ("not Warden", format!("{main_file}    let l = [warden]\n    return len(l)\n")),
         ("must all be Int, found File", format!("{main_file}    let l = [1, file_key(warden)]\n    return 0\n")),
@@ -214,10 +216,19 @@ fn key_bypass_attempts_are_rejected() {
         ("only a List can be indexed, found File", format!("{main_file}    let f = file_key(warden)\n    return f[0]\n")),
         // a record field can't be a key, and a record or its fields never pass for one
         ("not 'Warden'", "record Box:\n    w: Warden\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
-        ("not 'List(Int)'", format!("record Box:\n    l: List(Int)\n\n{main_file}    return 0\n")),
+        // nor however deep the data goes: in a List field, a record in a record, or a Result of either
+        ("not 'List(File)'", format!("record Box:\n    l: List(File)\n\n{main_file}    return 0\n")),
+        ("not 'Result(File)'", format!("record Box:\n    l: Result(File)\n\n{main_file}    return 0\n")),
+        ("not 'Warden'", format!("record In:\n    w: Warden\n\nrecord Out:\n    i: List(In)\n\n{main_file}    return 0\n")),
+        ("Result can hold", format!("fn h(r: Result(List(File))) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
+        ("not File", format!("{main_file}    let r = ok([file_key(warden)])\n    return 0\n")),
+        ("expected Int, found Warden", format!("record In:\n    n: Int\n\nrecord Out:\n    i: In\n\n{main_file}    let o = Out(In(warden))\n    return 0\n")),
+        ("expected In, found File", format!("record In:\n    n: Int\n\nrecord Out:\n    i: In\n\n{main_file}    let o = Out(file_key(warden))\n    return 0\n")),
+        ("expected File, found Int", format!("record In:\n    n: Int\n\nrecord Out:\n    i: List(In)\n\n{main_file}    let t = read(Out([In(1)]).i[0].n, \"x\")\n    return 0\n")),
+        ("expected File, found In", format!("record In:\n    n: Int\n\n{main_file}    let t = read([In(1)][0], \"x\")\n    return 0\n")),
         ("expected Int, found File", format!("record Box:\n    n: Int\n\n{main_file}    let b = Box(file_key(warden))\n    return 0\n")),
         ("expected File, found Int", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1).n, \"x\")\n    return 0\n")),
-        ("expected File, found Record", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1), \"x\")\n    return 0\n")),
+        ("expected File, found Box", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1), \"x\")\n    return 0\n")),
         ("only a record has fields, found File", format!("{main_file}    return file_key(warden).n\n")),
         ("built-in name and cannot be a record", format!("record File:\n    n: Int\n\n{main_file}    return 0\n")),
         ("built-in name and cannot be a record", "record file_key:\n    n: Int\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
@@ -236,7 +247,7 @@ fn key_bypass_attempts_are_rejected() {
         ("key can never be reassigned", format!("{main_file}    let f = file_key(warden)\n    for i in range(0, 2):\n        f = file_key(warden)\n    return 0\n")),
         ("needs Int, found File", format!("{main_file}    let n = 0\n    n = file_key(warden)\n    return n\n")),
         ("needs Text, found Clock", "fn main(warden: Warden) -> Int uses Clock:\n    let t = \"x\"\n    t = clock_key(warden)\n    return 0\n".into()),
-        ("ok(...) can hold Int, Bool or Text", format!("{main_file}    let r = ok(1)\n    r = ok(file_key(warden))\n    return 0\n")),
+        ("ok(...) can hold Int, Bool, Text, a record or a List, not File", format!("{main_file}    let r = ok(1)\n    r = ok(file_key(warden))\n    return 0\n")),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let n = 0\n    n = len(read_or(file_key(warden), \"x\", \"y\"))\n    return n\n".into()),
         ("unknown name 'f'", format!("{main_file}    f = file_key(warden)\n    return 0\n")),
         // passes the type checker; the host still refuses Net

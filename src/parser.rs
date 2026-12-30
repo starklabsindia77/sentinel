@@ -128,14 +128,17 @@ impl Parser {
         Err(format!("expected a name, found {}", describe(self.peek())))
     }
 
-    /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(Int)`.
+    /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(List(Int))`.
+    /// Which types may go inside which is the type checker's call.
     fn parse_type(&mut self) -> Result<String, String> {
         let name = self.expect_ident()?;
         if name != "Result" && name != "List" {
             return Ok(name);
         }
         self.expect(Token::Symbol('('))?;
-        let inner = self.expect_ident()?;
+        self.deeper()?;
+        let inner = self.parse_type()?;
+        self.depth -= 1;
         self.expect(Token::Symbol(')'))?;
         Ok(format!("{}({})", name, inner))
     }

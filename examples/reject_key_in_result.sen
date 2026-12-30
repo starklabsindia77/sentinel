@@ -1,5 +1,5 @@
 # A key cannot be hidden inside a Result to slip past the Warden rule.
-# reject: line 4: Result can hold Int, Bool or Text, not 'Warden'
+# reject: line 4: Result can hold Int, Bool, Text, a record or a List, not 'Warden'
 
 fn helper(boxed: Result(Warden)) -> Int:
     return 0

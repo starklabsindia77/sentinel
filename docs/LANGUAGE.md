@@ -20,8 +20,8 @@ fn add(a: Int, b: Int) -> Int:
 | `Int` | 64-bit signed integer | `i64` |
 | `Bool` | `true` or `false` | `i32` |
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
-| `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
-| `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
+| `Result(T)`, where `T` is `Int`, `Bool`, `Text`, a record or a `List` | a value, or an error message | `i32` pointer into linear memory |
+| `List(T)`, where `T` is `Int`, `Bool`, `Text` or a record | a fixed sequence of values | `i32` pointer into linear memory |
 | a record, like `Point` | named fields, declared with `record` | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
@@ -86,9 +86,9 @@ fn main() -> Int:
 
 ## Result
 
-`Result(T)` holds either an ok value of type `T` (`Int`, `Bool` or `Text`) or an error message, which is always `Text`. It is one built-in type, not a general generic: `Result(File)` and `Result(Result(Int))` are rejected.
+`Result(T)` holds either an ok value of type `T` (`Int`, `Bool`, `Text`, a record or a `List`) or an error message, which is always `Text`. It is one built-in type, not a general generic: `Result(File)` and `Result(Result(Int))` are rejected.
 
-- `ok(v)` makes an ok Result. Its type comes from `v`, so `ok(3)` is a `Result(Int)`.
+- `ok(v)` makes an ok Result. Its type comes from `v`, so `ok(3)` is a `Result(Int)`. `ok([])` needs a known type, like `[]` itself.
 - `err("message")` makes an error. It can only appear where the Result type is already known: in a `return`, a `let` with a type, or as an argument.
 - The only way to look inside is `match`. Both arms are required, `ok` first:
 
@@ -125,14 +125,14 @@ let none: List(Int) = []
 return xs[len(xs) - 1]
 ```
 
-- `List(Int)`, `List(Bool)` and `List(Text)` are the only list types. `List` is built in, like `Result`; there are no general generics.
-- A list can't hold a key or the Warden, a `Result`, or another list. `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
+- A list holds `Int`, `Bool`, `Text` or one record type: `List(Point)`. `List` is built in, like `Result`; there are no general generics.
+- A list can't hold a key or the Warden, a `Result`, or another list (put the inner list in a record). `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
 - A literal's items must all have the same type. An empty `[]` needs a known type: give the `let` a type, return it, or pass it as an argument.
 - `len(xs)` gives the number of items as an `Int`, the same as `len` on `Text`.
 - `xs[i]` needs an `Int` index and gives the item's type.
 - **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
 - A list can't change after it is made: there is no append or item update. A `let` holding a list can be given a whole new list with `xs = [...]`. Lists have no `==`, `+` or `print`.
-- Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
+- Layout: `[len: i32][item: 8 bytes]...`, with `Bool`, `Text` and record items widened to 8 bytes. Lists are freed the same way as Text.
 
 ## Records
 
@@ -151,8 +151,10 @@ fn main() -> Int:
 
 - `record Name:` at the top level, then one `field: Type` per indented line. Records can come before or after the functions that use them.
 - Build one with `Name(value, ...)`, giving every field in order. Read a field with `value.field`.
-- A field can hold only `Int`, `Bool` or `Text`: never a key, the Warden, a `List`, a `Result` or another record. `record Stash:` with a `file: File` field is rejected, the same as `List(File)`.
-- Records can't go in a `List` or a `Result` either. They have no `==`, `+` or `print`, and their fields can't change after the record is made.
+- A field can hold `Int`, `Bool`, `Text`, another record, or a `List`: never a key, the Warden or a `Result`. `record Stash:` with a `file: File` or `files: List(File)` field is rejected, the same as `List(File)`.
+- A record used in a field must be declared above, so no record can contain itself. Records can nest 32 deep.
+- Records can go in a `List` or a `Result`: `account.history[0].cents` reads a field of a record in a list in a record. See `examples/nested_data.sen`.
+- Records have no `==`, `+` or `print`, and their fields can't change after the record is made.
 - A record's name can't be a built-in type or function name, a function's name, or another record's name. Field names must be unique within a record.
 - Layout: the same as a `List` of its fields, with field offsets fixed at compile time.
 

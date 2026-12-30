@@ -1,0 +1,8 @@
+# A key can't hide deeper either: not in a List inside a record.
+# reject: line 4: a record field can hold Int, Bool, Text, a record or a List, not 'List(File)'
+
+record Stash:
+    files: List(File)
+
+fn main(warden: Warden) -> Int uses File:
+    return 0

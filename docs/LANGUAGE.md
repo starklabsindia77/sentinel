@@ -44,7 +44,7 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
   - A name must be declared before it is used, and can't be declared twice in the same function, even in different branches.
   - A `let` inside an `if` branch is not visible after that branch.
 - `name = expr` gives a new value to a name made earlier with `let`. See [Assignment](#assignment).
-- `if cond:` … optionally followed by `else:` …. The condition must be `Bool`.
+- `if cond:` … then any number of `else if cond:` …, then optionally `else:` …. The first branch whose condition holds runs. Conditions must be `Bool`. There is no `elif`.
 - A call on its own line, like `print(t)`. Any value it returns is dropped. Nothing else may stand alone.
 - `match r:` with an `ok(name):` arm and then an `err(name):` arm. See [Result](#result).
 - `for i in range(start, end):` … See [Loops](#loops).
@@ -53,10 +53,14 @@ fn name(param: Type, ...) -> ReturnType uses Key, ...:
 ## Expressions
 
 - Integer literals, `true`, `false`, and names.
-- There are no negative literals and no unary minus: `-1` is "expected a value, found '-'". Write `0 - 1` instead.
-- `+ - * /` on `Int`, with the usual precedence. `Int` is 64 bits. A `+`, `-` or `*` whose result doesn't fit stops the program with "integer overflow"; it never wraps around. `/` by zero stops it with "division by zero", and the minimum Int divided by `-1` with "integer overflow". Each error names the function it happened in. Use `div` to handle division errors instead.
+- `(expr)` groups: `(a + b) * c`.
+- `-1` is a negative literal, and `-x` is `0 - x`. The minimum Int has no literal of its own; write `-9223372036854775807 - 1`.
+- `+ - * / %` on `Int`, with the usual precedence. `Int` is 64 bits. A `+`, `-` or `*` whose result doesn't fit stops the program with "integer overflow"; it never wraps around. `/` by zero stops it with "division by zero", and the minimum Int divided by `-1` with "integer overflow". Each error names the function it happened in. Use `div` to handle division errors instead.
 - `div(a, b)` gives a `Result(Int)`: `ok(a / b)`, or `err("division by zero")`, or `err("division overflow")` for the minimum Int divided by `-1`. It needs no key. The quotient rounds toward zero, like `/`.
-- `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain.
+- `a % b` is what `a / b` leaves over. `/` rounds toward zero, so the result has the sign of `a`: `-7 % 3` is `-1` (Python gives 2). `% 0` stops the program with "division by zero"; it can't overflow.
+- `== != < > <= >=` on two `Int`s gives `Bool`. Comparisons bind looser than `+` and `-`, and they don't chain: write `a < b and b < c`.
+- `and`, `or` and `not` take `Bool`s and give a `Bool`; an `Int` is never true or false. The right side of `and` or `or` is computed only if the left side doesn't settle the answer, so `i < len(xs) and xs[i] > 0` is safe at the end of a list (for `i >= 0`).
+- From tightest to loosest: `f()` `[i]` `.field`, unary `-`, `* / %`, `+ -`, comparisons, `not`, `and`, `or`.
 - Calls: `f(a, b)`.
 
 ## Text
@@ -110,7 +114,7 @@ fn safe_div(a: Int, b: Int) -> Result(Int):
     return ok(a / b)
 ```
 
-Blocks and expressions may nest at most 200 deep (each `+`, `-`, `*` or `/` in a chain counts as one level); deeper programs are rejected with "nested more than 200 deep".
+Blocks and expressions may nest at most 200 deep (each operator in a chain, and each `else if`, counts as one level); deeper programs are rejected with "nested more than 200 deep".
 
 ## Lists
 
@@ -195,7 +199,7 @@ Every program can call these without defining them. They are written in Sentinel
 
 | Function | Keys | Gives |
 |----------|------|-------|
-| `abs(n: Int) -> Int` | none | `n` without its sign. The minimum Int stays negative, as with `0 - n`. |
+| `abs(n: Int) -> Int` | none | `n` without its sign. The minimum Int stops the program with "integer overflow", as `-n` does. |
 | `min(a: Int, b: Int) -> Int`, `max(a: Int, b: Int) -> Int` | none | the smaller or larger value |
 | `clamp(n: Int, low: Int, high: Int) -> Int` | none | `n`, kept between `low` and `high` |
 | `contains(xs: List(Int), n: Int) -> Bool` | none | whether `n` is in `xs` |
@@ -263,7 +267,7 @@ This compiles `app.sen`, runs `main`, and prints what the program printed. Error
 - `--allow-clock` and `--allow-random` allow `clock_key` and `random_key`; without them those fail with "this host grants no Clock access" / "no Random access".
 - Flags can come in any order. Everything after `--` is passed to `main`, never read as a flag.
 
-`main` takes up to two parameters, both filled in by the host: `warden: Warden`, and `args: List(Text)`, the values after `--` (an empty list if there are none). `fn main()`, `fn main(warden: Warden)` and `fn main(warden: Warden, args: List(Text))` all work; any other parameter is a type error. The values are plain Text: passing `-- --allow-file x` gives the program the two words, not access to `x`.
+`main` takes up to two parameters, both filled in by the host: `warden: Warden`, and `args: List(Text)`, the values after `--` (an empty list if there are none). `fn main()`, `fn main(warden: Warden)` and `fn main(warden: Warden, args: List(Text))` all work; any other parameter is a type error. `main` may return any type, or nothing; `sentinel run` ignores the value. The values are plain Text: passing `-- --allow-file x` gives the program the two words, not access to `x`.
 
 ```
 fn main(warden: Warden, args: List(Text)) -> Int:

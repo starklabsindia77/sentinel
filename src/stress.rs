@@ -149,6 +149,20 @@ fn deep_nesting_is_an_error_not_a_crash() {
         format!("fn main() -> Int:\n{}return 1\n", (0..2_000).map(|d| format!("{}for i{d} in range(0, 1):\n", "    ".repeat(d + 1))).collect::<String>() + &"    ".repeat(2_001)),
         format!("fn main() -> Int:\n{}return 1\n", (0..2_000).map(|d| format!("{}if true:\n", "    ".repeat(d + 1))).collect::<String>() + &"    ".repeat(2_001)),
     ];
+    // Chains and nesting together: each `f(...)` nests, then ` + 1`s stack on top of it, so the tree
+    // is far taller than the parser ever was deep. This used to overflow the stack.
+    let tall = |open: &str, close: &str| (1..195).fold("x".to_string(), |e, d| format!("{open}{e}{close}{}", " + 1".repeat(d)));
+    let mut cases = Vec::from(cases);
+    for e in [tall("f(", ")"), tall("(", ")"), tall("-(", ")"), tall("[", "][0]")] {
+        cases.push(format!("fn f(x: Int) -> Int:\n    return {e}\n\nfn main() -> Int:\n    return 0\n"));
+    }
+    cases.extend([
+        format!("fn main() -> Int:\n    return {}1\n", "-".repeat(n)),
+        format!("fn main() -> Bool:\n    return {}true\n", "not ".repeat(n)),
+        format!("fn main() -> Bool:\n    return true{}\n", " and true".repeat(n)),
+        format!("fn main() -> Bool:\n    return true{}\n", " or true and true".repeat(n)),
+        format!("fn main() -> Int:\n    if true:\n        return 1\n{}    return 1\n", "    else if true:\n        return 1\n".repeat(5_000)),
+    ]);
     for src in &cases {
         must_not_panic(src, &format!("deep input starting {:?}", &src[..40]));
         assert!(compile(src, "main").is_err(), "deep input should be rejected: {:?}", &src[..40]);
@@ -156,6 +170,8 @@ fn deep_nesting_is_an_error_not_a_crash() {
     // Ordinary long chains still work below the limit.
     let src = format!("fn main() -> Int:\n    return 1{}\n", " + 1".repeat(150));
     assert_eq!(crate::compile_and_run(&src, "main", &[]), Ok(151));
+    let src = format!("fn main() -> Int:\n    return {}1{}\n", "(".repeat(190), ")".repeat(190));
+    assert_eq!(crate::compile_and_run(&src, "main", &[]), Ok(1));
 }
 
 /// Programs that try to get or use a key they were not given must fail, at type check or in the host.
@@ -419,7 +435,7 @@ fn file_key_paths_cannot_escape() {
 /// names in `if`s that return, so checks dropped on what a guard proves are compared too.
 #[test]
 fn dropped_checks_never_change_behaviour() {
-    const LITERALS: &[&str] = &["0", "1", "2", "7", "4294967296", "2147483648", "3037000499", "3037000500", "9223372036854775807", "0 - 9223372036854775807 - 1", "0 - 1", "0 - 3037000500"];
+    const LITERALS: &[&str] = &["0", "1", "2", "7", "4294967296", "2147483648", "3037000499", "3037000500", "9223372036854775807", "0 - 9223372036854775807 - 1", "0 - 1", "0 - 3037000500", "-1", "-7", "(0 - 5)"];
     const BOUNDS: &[(&str, &str)] = &[
         ("0", "5"), ("0", "len(xs)"), ("1", "len(ys)"), ("0", "len(xs) + 1"), ("0 - 1", "len(xs)"), ("0", "n"), ("a", "b"),
         ("3037000498", "3037000501"), ("9223372036854775804", "9223372036854775807"), ("0 - 9223372036854775807 - 1", "0 - 9223372036854775805"),
@@ -437,8 +453,11 @@ fn dropped_checks_never_change_behaviour() {
         }
         fn expr(&mut self, depth: usize) -> String {
             if depth == 0 { return self.atom(); }
-            match self.rng.below(7) {
+            match self.rng.below(10) {
                 0 => self.atom(),
+                7 => format!("({})", self.expr(depth - 1)),
+                8 => format!("-({})", self.expr(depth - 1)),
+                9 => format!("({}) % ({})", self.expr(depth - 1), self.expr(depth - 1)),
                 // a remainder, or a near miss of one: another name, another constant
                 1 => {
                     let x = self.names[self.rng.below(self.names.len())].clone();
@@ -459,7 +478,7 @@ fn dropped_checks_never_change_behaviour() {
                     2 => { let e = self.expr(2); let v = format!("v{}", self.next); self.next += 1; out.push_str(&format!("{pad}let {v} = {e}\n")); self.names.push(v); }
                     3 => { let e = self.expr(1); out.push_str(&format!("{pad}n = {e}\n")); }
                     4 => out.push_str(&format!("{pad}{}\n", self.pick(&["xs = ys", "ys = xs", "xs = [8, 6, 7]", "ys = [5]"]))),
-                    5 => { let (l, r) = (self.expr(1), self.expr(1)); out.push_str(&format!("{pad}if {l} > {r}:\n{pad}    break\n")); }
+                    5 => { let (l, r) = (self.expr(1), self.expr(1)); let and = self.pick(&["", "", " and n > 0", " or not n < 9"]); out.push_str(&format!("{pad}if {l} > {r}{and}:\n{pad}    break\n")); }
                     // guards: a return in the then- or else-branch narrows the name tested
                     9 | 10 => {
                         let x = self.names[self.rng.below(self.names.len())].clone();

@@ -1,0 +1,8 @@
+# and, or and not take Bool only: an Int is never true or false by itself.
+# reject: operator 'and' needs Bool operands, found Int and Bool
+
+fn main() -> Int:
+    let n = 3
+    if n and true:
+        return 1
+    return 0

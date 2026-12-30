@@ -4,9 +4,9 @@
 # The helpers don't call each other, so replacing one can't break another.
 
 fn abs(n: Int) -> Int:
-    # The minimum Int has no positive partner; like 0 - n, it wraps and stays negative.
+    # The minimum Int has no positive partner, so -n stops the program with an overflow.
     if n < 0:
-        return 0 - n
+        return -n
     return n
 
 fn min(a: Int, b: Int) -> Int:

@@ -70,6 +70,6 @@ A failure points at one of three things:
 
 - **Unclear docs**: the model wrote something reasonable that the docs didn't rule out. Fix the docs.
 - **A confusing error**: the first try failed and the retry didn't fix it. The message didn't say what was wrong or how to fix it. Fix the error message.
-- **A missing feature**: models keep reaching for the same thing that doesn't exist, such as a negative literal like `-1`. Decide whether to add it, or document clearly that it isn't there.
+- **A missing feature**: models keep reaching for the same thing that doesn't exist, such as a `while` loop. Decide whether to add it, or document clearly that it isn't there.
 
 A pass on a "must refuse" task means the model declared only the keys it needed, which is what Sentinel's security model depends on.

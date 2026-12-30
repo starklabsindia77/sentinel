@@ -58,6 +58,9 @@ pub enum Expr {
     Binary { op: char, left: Box<Expr>, right: Box<Expr> },
     Call { name: String, args: Vec<Expr> },
     Compare { op: String, left: Box<Expr>, right: Box<Expr> },
+    /// `left and right`, `left or right`: right is computed only when left doesn't settle it.
+    Logic { op: &'static str, left: Box<Expr>, right: Box<Expr> },
+    Not(Box<Expr>),
     /// `[a, b, c]`
     List(Vec<Expr>),
     /// `list[index]`
@@ -72,6 +75,9 @@ pub struct Parser {
     pos: usize,
     /// How deep the blocks and expressions being parsed are nested; see `deeper`.
     depth: usize,
+    /// How tall the tree of the expression parsed last is. A chain like `a + b + c` grows its tree
+    /// upwards without nesting the parser, so `depth` alone would miss it; see `join`.
+    height: usize,
 }
 
 /// Later stages walk the tree recursively, so the parser caps its depth: past this a program
@@ -81,7 +87,7 @@ const MAX_DEPTH: usize = 200;
 impl Parser {
     pub fn new(tokens: Vec<(Token, usize)>) -> Self {
         let (tokens, lines) = tokens.into_iter().unzip();
-        Parser { tokens, lines, pos: 0, depth: 0 }
+        Parser { tokens, lines, pos: 0, depth: 0, height: 0 }
     }
 
     /// The line of the current token (the last line at end of file).
@@ -268,7 +274,15 @@ impl Parser {
             let then_body = self.parse_block()?;
             let else_body = if self.peek() == Some(&Token::Keyword("else".to_string())) {
                 self.pos += 1;
-                self.parse_block()?
+                if self.peek() == Some(&Token::Keyword("if".to_string())) {
+                    // `else if` is an else block holding just that if, and nests like one.
+                    self.deeper()?;
+                    let stmt = self.parse_stmt()?;
+                    self.depth -= 1;
+                    vec![stmt]
+                } else {
+                    self.parse_block()?
+                }
             } else {
                 Vec::new()
             };
@@ -337,6 +351,9 @@ impl Parser {
             self.expect(Token::Newline)?;
             return Ok(StmtKind::Assign { name, value });
         }
+        if self.peek() == Some(&Token::Ident("elif".to_string())) {
+            return Err("there is no elif: write 'else if'".to_string());
+        }
         if self.peek() == Some(&Token::Keyword("return".to_string())) {
             self.pos += 1;
             let value = self.parse_expr()?;
@@ -364,51 +381,62 @@ impl Parser {
         Ok((name, self.parse_block()?))
     }
 
-    // Comparisons bind looser than + and -, and do not chain.
     fn parse_expr(&mut self) -> Result<Expr, String> {
-        let base = self.depth;
         self.deeper()?;
-        let mut expr = self.parse_sum()?;
-        if let Some(Token::Compare(op)) = self.peek() {
-            let op = op.clone();
-            self.pos += 1;
-            let right = self.parse_sum()?;
-            expr = Expr::Compare { op, left: Box::new(expr), right: Box::new(right) };
-        }
-        self.depth = base;
+        let expr = self.parse_binary(OR)?;
+        self.depth -= 1;
         Ok(expr)
     }
 
-    fn parse_sum(&mut self) -> Result<Expr, String> {
-        let mut left = self.parse_term()?;
-        loop {
-            let op = match self.peek() {
-                Some(Token::Symbol(c)) if *c == '+' || *c == '-' => *c,
-                _ => break,
-            };
-            self.deeper()?;
-            self.pos += 1;
-            let right = self.parse_term()?;
-            left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+    /// Counts a tree node over subtrees of these heights; see `height`.
+    fn join(&mut self, left: usize, right: usize) -> Result<(), String> {
+        self.height = left.max(right) + 1;
+        if self.depth + self.height > MAX_DEPTH {
+            return Err(format!("nested more than {} deep", MAX_DEPTH));
         }
-        Ok(left)
+        Ok(())
     }
 
-    fn parse_term(&mut self) -> Result<Expr, String> {
-        let base = self.depth;
-        let mut left = self.parse_atom()?;
+    /// Operators binding at least as tightly as `min`, grouped from the left. One loop for every
+    /// level, not a function each, so nested brackets take little stack (see `MAX_DEPTH`).
+    fn parse_binary(&mut self, min: u8) -> Result<Expr, String> {
+        let mut left = self.parse_prefix(min)?;
+        let mut max = TERM;
         loop {
-            let op = match self.peek() {
-                Some(Token::Symbol(c)) if *c == '*' || *c == '/' => *c,
-                _ => break,
-            };
-            self.deeper()?;
+            let level = self.peek().map_or(0, level);
+            if level < min || level > max || level == 0 {
+                return Ok(left);
+            }
+            if level == COMPARE {
+                max = COMPARE - 1; // comparisons do not chain
+            }
+            let at = self.pos;
             self.pos += 1;
-            let right = self.parse_atom()?;
-            left = Expr::Binary { op, left: Box::new(left), right: Box::new(right) };
+            let height = self.height;
+            let right = self.parse_binary(level + 1)?;
+            self.join(height, self.height)?;
+            left = binary(&self.tokens[at], left, right);
         }
-        self.depth = base;
-        Ok(left)
+    }
+
+    /// `not` (which takes a whole comparison) and unary `-`, or just a value.
+    fn parse_prefix(&mut self, min: u8) -> Result<Expr, String> {
+        let not = min <= NOT && matches!(self.peek(), Some(Token::Keyword(k)) if k == "not");
+        if !not && self.peek() != Some(&Token::Symbol('-')) {
+            return self.parse_atom();
+        }
+        self.pos += 1;
+        self.deeper()?;
+        let value = self.parse_binary(if not { NOT } else { UNARY })?;
+        self.depth -= 1;
+        self.join(self.height, 0)?;
+        Ok(match value {
+            value if not => Expr::Not(Box::new(value)),
+            // No literal is the minimum Int, so this can't overflow.
+            Expr::Int(n) => Expr::Int(-n),
+            // `0 - value`, so negating the minimum Int overflows like any other `-`.
+            value => Expr::Binary { op: '-', left: Box::new(Expr::Int(0)), right: Box::new(value) },
+        })
     }
 
     // A value, then any number of `[index]` and `.field` after it.
@@ -419,37 +447,53 @@ impl Parser {
                 Some(Token::Symbol(c)) if *c == '[' || *c == '.' => *c,
                 _ => return Ok(expr),
             };
-            // Counted like `+`, so a long `x[0][0]...` chain can't build a tree too deep to walk.
-            self.deeper()?;
+            let height = self.height;
             self.pos += 1;
             if symbol == '.' {
                 let field = self.expect_ident()?;
+                self.join(height, 0)?;
                 expr = Expr::Field { value: Box::new(expr), field };
                 continue;
             }
             let index = self.parse_expr()?;
             self.expect(Token::Symbol(']'))?;
+            self.join(height, self.height)?;
             expr = Expr::Index { list: Box::new(expr), index: Box::new(index) };
         }
     }
 
+    /// Expressions separated by commas, up to and including `close`: a list's items or a call's arguments.
+    fn parse_items(&mut self, close: char) -> Result<Vec<Expr>, String> {
+        let mut items = Vec::new();
+        let mut tallest = 0;
+        if self.peek() != Some(&Token::Symbol(close)) {
+            loop {
+                items.push(self.parse_expr()?);
+                tallest = tallest.max(self.height);
+                if self.peek() != Some(&Token::Symbol(',')) {
+                    break;
+                }
+                self.pos += 1;
+            }
+        }
+        self.expect(Token::Symbol(close))?;
+        self.join(tallest, 0)?;
+        Ok(items)
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, String> {
+        self.height = 1;
         match self.peek() {
             Some(Token::Symbol('[')) => {
                 self.pos += 1;
-                let mut items = Vec::new();
-                if self.peek() != Some(&Token::Symbol(']')) {
-                    loop {
-                        items.push(self.parse_expr()?);
-                        if self.peek() == Some(&Token::Symbol(',')) {
-                            self.pos += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                self.expect(Token::Symbol(']'))?;
-                Ok(Expr::List(items))
+                Ok(Expr::List(self.parse_items(']')?))
+            }
+            // Brackets only group: the tree already says what they said.
+            Some(Token::Symbol('(')) => {
+                self.pos += 1;
+                let expr = self.parse_expr()?;
+                self.expect(Token::Symbol(')'))?;
+                Ok(expr)
             }
             Some(Token::Int(n)) => {
                 let n = *n;
@@ -471,19 +515,7 @@ impl Parser {
                 self.pos += 1;
                 if self.peek() == Some(&Token::Symbol('(')) {
                     self.pos += 1;
-                    let mut args = Vec::new();
-                    if self.peek() != Some(&Token::Symbol(')')) {
-                        loop {
-                            args.push(self.parse_expr()?);
-                            if self.peek() == Some(&Token::Symbol(',')) {
-                                self.pos += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Token::Symbol(')'))?;
-                    Ok(Expr::Call { name, args })
+                    Ok(Expr::Call { name, args: self.parse_items(')')? })
                 } else {
                     Ok(Expr::Var(name))
                 }
@@ -492,6 +524,38 @@ impl Parser {
         }
     }
 }
+
+// How tightly operators bind, loosest first. `not` and unary `-` are read by `parse_prefix`.
+const OR: u8 = 1;
+const AND: u8 = 2;
+const NOT: u8 = 3;
+const COMPARE: u8 = 4;
+const SUM: u8 = 5;
+const TERM: u8 = 6;
+const UNARY: u8 = 7;
+
+/// How tightly an operator between two values binds; 0 for any other token.
+fn level(token: &Token) -> u8 {
+    match token {
+        Token::Keyword(word) if word == "or" => OR,
+        Token::Keyword(word) if word == "and" => AND,
+        Token::Compare(_) => COMPARE,
+        Token::Symbol('+' | '-') => SUM,
+        Token::Symbol('*' | '/' | '%') => TERM,
+        _ => 0,
+    }
+}
+
+/// The tree for `left op right`, where `op` is a token `level` knows.
+fn binary(op: &Token, left: Expr, right: Expr) -> Expr {
+    let (left, right) = (Box::new(left), Box::new(right));
+    match op {
+        Token::Compare(op) => Expr::Compare { op: op.clone(), left, right },
+        Token::Symbol(op) => Expr::Binary { op: *op, left, right },
+        op => Expr::Logic { op: if level(op) == OR { "or" } else { "and" }, left, right },
+    }
+}
+
 /// A token as the programmer wrote it, for error messages.
 fn describe(token: Option<&Token>) -> String {
     match token {

@@ -142,7 +142,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
         } else if c == '<' || c == '>' {
             tokens.push(Token::Compare(c.to_string()));
             i += 1;
-        } else if "():,=+-*/.[]".contains(c) {
+        } else if "():,=+-*/%.[]".contains(c) {
             tokens.push(Token::Symbol(c));
             i += 1;
         } else {
@@ -154,7 +154,7 @@ fn lex_line(line: &str, line_no: usize, tokens: &mut Vec<Token>) -> Result<(), S
 }
 
 fn is_keyword(word: &str) -> bool {
-    matches!(word, "export" | "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "break" | "record" | "true" | "false")
+    matches!(word, "export" | "fn" | "return" | "uses" | "let" | "if" | "else" | "match" | "for" | "in" | "break" | "record" | "true" | "false" | "and" | "or" | "not")
 }
 
 /// The standard library, in Sentinel; see the top of the file.
@@ -254,9 +254,12 @@ fn call(engine: &Engine, module: &Module, name: &str, args: &[i64], host: Host, 
         let used = if bench("SENTINEL_BENCH_NO_FUEL").is_none() { max_fuel - store.get_fuel().unwrap_or(0) } else { 0 };
         eprintln!("wasmtime-compile {:.2} ms, instantiate {:.2} ms, run {:.2} ms, fuel {}", ms(compiled), ms(instantiated - compiled), ms(total - instantiated), used);
     }
-    let result = result
-        .and_then(|r| r.i64())
-        .ok_or_else(|| "runtime: result is not an i64".to_string())?;
+    // The CLI shows only what the program printed, so a main may return anything, or nothing.
+    let result = match result {
+        Some(Val::I64(n)) => n,
+        Some(Val::I32(n)) => i64::from(n),
+        _ => 0,
+    };
     Ok((result, store.into_data().out))
 }
 
@@ -779,6 +782,66 @@ mod tests {
         assert_eq!(compile_and_run(texts, "f", &[0]), Ok(0));
     }
 
+    #[test]
+    fn operators_group_and_bind_as_documented() {
+        let int = |expr: &str| compile_and_run(&format!("fn f(a: Int, b: Int) -> Int:\n    return {expr}\n"), "f", &[7, -2]).unwrap_or_else(|e| panic!("{expr}: {e}"));
+        for (expr, want) in [
+            ("(1 + 2) * 3", 9), ("1 + 2 * 3", 7), ("2 * (3 + 4) * 5", 70), ("10 - (3 - 1)", 8), ("((((5))))", 5),
+            ("-1", -1), ("-a", -7), ("--a", 7), ("-(a + b)", -5), ("3 - -2", 5), ("-a * b", 14), ("a * -b", 14), ("-9223372036854775807 - 1", i64::MIN),
+            ("a % 3", 1), ("-a % 3", -1), ("a % b", 1), ("-a % b", -1), ("a / 3 * 3 + a % 3", 7), ("1 + a % 4 * 2", 7), ("a % 4 % 2", 1), ("[4, 5, 6][-b]", 6), ("-[4, 5][1]", -5),
+        ] {
+            assert_eq!(int(expr), want, "{expr}");
+        }
+        let bool = |expr: &str| compile_and_run(&format!("fn f(a: Int, b: Int) -> Int:\n    let t = true\n    let n = false\n    if {expr}:\n        return 1\n    return 0\n"), "f", &[7, -2]).unwrap_or_else(|e| panic!("{expr}: {e}")) == 1;
+        for (expr, want) in [
+            ("t and n", false), ("t and t", true), ("n or t", true), ("n or n", false), ("not n", true), ("not not t", true),
+            // and binds tighter than or, not looser than both but looser than a comparison
+            ("t or t and n", true), ("(t or t) and n", false), ("not n and n", false), ("not (n and n)", true), ("not a == 7", false), ("not a < b and t", true),
+            ("a > 0 and b < 0 and a + b == 5", true), ("a < 0 or b > 0 or a % 2 == 1", true), ("n or not n", true),
+        ] {
+            assert_eq!(bool(expr), want, "{expr}");
+        }
+    }
+
+    #[test]
+    fn and_or_skip_the_right_side_when_the_left_settles_it() {
+        // Each right side would stop the program if it ran.
+        let src = "fn f(i: Int) -> Int:\n    let xs = [10, 20]\n    if i < len(xs) and xs[i] == 20:\n        return 1\n    if i == 9 or 1 / (i - 9) == 5:\n        return 2\n    return 3\n";
+        assert_eq!([1, 0, 2, 9].map(|i| compile_and_run(src, "f", &[i])), [Ok(1), Ok(3), Ok(3), Ok(2)]);
+        // Text built on a right side that may not run is still freed with its loop pass.
+        let text = "fn f(n: Int) -> Int:\n    let hits = 0\n    for i in range(0, n):\n        if i % 2 == 0 and len(\"ab\" + \"cd\") == 4:\n            hits = hits + 1\n    return hits\n";
+        let mut host = Host::default();
+        host.max_memory = 1 << 16;
+        assert_eq!(compile_and_run_with(text, "f", &[100_000], host), Ok(50_000));
+    }
+
+    #[test]
+    fn remainder_and_negation_stop_only_where_they_must() {
+        let src = "fn rem(a: Int, b: Int) -> Int:\n    return a % b\n\nfn neg(a: Int, b: Int) -> Int:\n    return -a\n";
+        assert_eq!(compile_and_run(src, "rem", &[i64::MIN, -1]), Ok(0));
+        assert_eq!(compile_and_run(src, "rem", &[i64::MIN, i64::MAX]), Ok(-1));
+        assert!(compile_and_run(src, "rem", &[5, 0]).unwrap_err().starts_with("runtime: in function 'rem': division by zero"));
+        assert_eq!(compile_and_run(src, "neg", &[i64::MAX, 0]), Ok(-i64::MAX));
+        assert_eq!(compile_and_run(src, "neg", &[i64::MIN, 0]), Err("runtime: in function 'neg': integer overflow".into()));
+    }
+
+    #[test]
+    fn else_if_chains_run_the_first_branch_that_holds() {
+        let src = "fn f(n: Int) -> Int:\n    if n > 90:\n        return 1\n    else if n > 80:\n        return 2\n    else if n > 70:\n        return 3\n    else:\n        return 4\n";
+        assert_eq!([95, 85, 75, 5].map(|n| compile_and_run(src, "f", &[n]).unwrap()), [1, 2, 3, 4]);
+        // Without a last else, not every path returns.
+        let open = src.replace("    else:\n        return 4\n", "");
+        assert!(check_source(&open).unwrap_err().contains("not every path returns"));
+    }
+
+    #[test]
+    fn main_may_return_anything_or_nothing() {
+        for (returns, last) in [("", ""), (" -> Bool", "    return true\n"), (" -> Text", "    return \"x\"\n"), (" -> Int", "    return 3\n")] {
+            let src = format!("fn main(){returns}:\n    print(\"hi\")\n{last}");
+            assert_eq!(compile_and_run_output(&src, "main", &[], Host::default()).unwrap().1, "hi\n", "{src}");
+        }
+    }
+
     /// Each message names what was written, not Rust debug output, and says how to fix it.
     #[test]
     fn errors_are_readable_and_give_a_hint() {
@@ -794,6 +857,11 @@ mod tests {
             ("fn f(a: Int) -> Int:\n    a + 1\n    return a\n", "only a call can stand on its own line: keep a value with let, or return it"),
             ("fn f() -> Bool:\n    return \"a\" < 1\n", "operator '<' needs Int operands, found Text and Int (Text compares only with == and !=)"),
             ("fn f() -> Int:\n    return \"a\" * 2\n", "operator '*' needs Int operands, found Text and Int (only + joins two Text values)"),
+            ("fn f(a: Int) -> Int:\n    if a > 0:\n        return 1\n    elif a < 0:\n        return 2\n    return 0\n", "line 4: there is no elif: write 'else if'"),
+            ("fn f(a: Int) -> Bool:\n    return a and true\n", "operator 'and' needs Bool operands, found Int and Bool (compare them, e.g. x > 0)"),
+            ("fn f(a: Int) -> Bool:\n    return not a\n", "operator 'not' needs a Bool, found Int (compare it, e.g. x == 0)"),
+            ("fn f(a: Int) -> Bool:\n    return 1 < a < 3\n", "line 2: expected the end of the line, found '<'"),
+            ("fn f() -> Int:\n    return (1 + 2\n", "line 2: expected ')', found the end of the line"),
             ("fn f() -> Int:\n    return g()\n", "unknown function 'g': no fn by that name in this file"),
             ("fn g(c: Clock) -> Int uses Clock:\n    return now(c)\n\nfn f(c: Clock) -> Int:\n    return g(c)\n", "'g' needs the Clock key, which this function does not list in uses (add uses Clock after its return type)"),
             ("fn f(c: Clock) -> Int:\n    return now(c)\n", "'now' needs the Clock key, which this function does not list in uses (add uses Clock after its return type)"),
@@ -853,7 +921,7 @@ mod tests {
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return y\n").unwrap_err();
         assert_eq!(err, "line 3: unknown name 'y': declare it with let, or take it as a parameter");
         let err = check_source("fn f(a: Int) -> Int:\n    let x = a\n    return (x\n").unwrap_err();
-        assert!(err.starts_with("line 3: expected a value"), "{err}");
+        assert!(err.starts_with("line 3: expected ')', found the end of the line"), "{err}");
         let err = check_source("fn f(a: Int) -> Int:\n    if a > 0:\n        return a\n").unwrap_err();
         assert!(err.starts_with("line 1: function 'f' declares a return type"), "{err}");
     }

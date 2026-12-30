@@ -154,6 +154,17 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $a
     local.get $b
     i64.div_s)
+  ;; a % b, naming the function when it is about to trap on a zero divisor; MIN % -1 is 0, no trap
+  (func $rt.rem (param $a i64) (param $b i64) (param $at i32) (result i64)
+    local.get $b
+    i64.eqz
+    if
+      local.get $at
+      global.set $rt.where
+    end
+    local.get $a
+    local.get $b
+    i64.rem_s)
   (func $rt.text_join (param $a i32) (param $b i32) (result i32) (local $p i32) (local $la i32) (local $lb i32)
     local.get $a
     i32.load
@@ -310,8 +321,8 @@ fn allocates(expr: &Expr, cx: &Cx) -> bool {
         Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Var(_) => false,
         Expr::List(_) => true,
         Expr::Binary { op, left, right } => (*op == '+' && expr_wasm_type(left, cx) == "i32") || allocates(left, cx) || allocates(right, cx),
-        Expr::Compare { left, right, .. } | Expr::Index { list: left, index: right } => allocates(left, cx) || allocates(right, cx),
-        Expr::Field { value, .. } => allocates(value, cx),
+        Expr::Compare { left, right, .. } | Expr::Logic { left, right, .. } | Expr::Index { list: left, index: right } => allocates(left, cx) || allocates(right, cx),
+        Expr::Field { value, .. } | Expr::Not(value) => allocates(value, cx),
         Expr::Call { name, args } => {
             let takes = match cx.functions.iter().find(|f| &f.name == name) {
                 Some(f) => !frees(f),
@@ -457,6 +468,11 @@ fn exact_range(expr: &Expr, facts: &Facts) -> (i128, i128) {
                 '*' => corners(|x, y| x * y),
                 // truncating division by a positive divisor: the extremes are at the corners
                 '/' if c >= 1 => corners(|x, y| x / y),
+                // a % b has a's sign and is no bigger than a, and smaller than b (signs aside)
+                '%' => {
+                    let most = (c.abs().max(d.abs()) - 1).max(0);
+                    (a.max(-most).min(0), b.min(most).max(0))
+                }
                 _ => FULL,
             }
         }
@@ -598,7 +614,7 @@ fn add_checked(cx: &mut Cx) -> String {
     }
 }
 
-/// `a - a / m * m` (the remainder, as Sentinel has no `%`) for one name `a` and a constant
+/// `a - a / m * m` (the remainder, spelled without `%`) for one name `a` and a constant
 /// `m >= 1`: returns m. Neither its `*` nor its `-` can overflow, whatever `a` is.
 fn remainder(expr: &Expr) -> Option<i128> {
     let Expr::Binary { op: '-', left, right } = expr else { return None };
@@ -944,7 +960,7 @@ fn expr_wasm_type(expr: &Expr, cx: &Cx) -> &'static str {
             None if name == "len" => "i64",
             None => BUILTINS.iter().find(|b| b.0 == name).map_or("i32", |b| b.2),
         },
-        Expr::Bool(_) | Expr::Compare { .. } | Expr::Str(_) | Expr::List(_) => "i32",
+        Expr::Bool(_) | Expr::Compare { .. } | Expr::Logic { .. } | Expr::Not(_) | Expr::Str(_) | Expr::List(_) => "i32",
         Expr::Index { list, .. } => item_wasm_type(list, cx),
         Expr::Field { value, field } => field_of(value, field, cx).1,
     }
@@ -1074,6 +1090,23 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             out.push_str(instr);
             out.push_str("\n    ");
         }
+        Expr::Logic { op, left, right } => {
+            // The right side runs only if the left leaves the answer open.
+            emit_expr(left, cx, out)?;
+            out.push_str("if (result i32)\n    ");
+            if *op == "or" {
+                out.push_str("i32.const 1\n    else\n    ");
+                emit_expr(right, cx, out)?;
+            } else {
+                emit_expr(right, cx, out)?;
+                out.push_str("else\n    i32.const 0\n    ");
+            }
+            out.push_str("end\n    ");
+        }
+        Expr::Not(value) => {
+            emit_expr(value, cx, out)?;
+            out.push_str("i32.eqz\n    ");
+        }
         Expr::Binary { op, left, right } => {
             let text = expr_wasm_type(left, cx) == "i32";
             // An Int operation whose exact result provably fits in i64 can't overflow (see `Facts`).
@@ -1099,6 +1132,8 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
                 '/' if !keep_checks() && (divisor.0 >= 1 || divisor.1 <= -2) => "i64.div_s",
                 // traps on a zero divisor and on MIN / -1; div(a, b) is the handled form
                 '/' => &format!("i32.const {}\n    call $rt.quot", at(cx)),
+                '%' if !keep_checks() && (divisor.0 >= 1 || divisor.1 <= -1) => "i64.rem_s",
+                '%' => &format!("i32.const {}\n    call $rt.rem", at(cx)),
                 other => return Err(format!("no instruction for operator '{}'", other)),
             };
             out.push_str(instr);

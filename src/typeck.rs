@@ -423,6 +423,18 @@ fn type_of(
             }
             Ok(Type::Bool)
         }
+        Expr::Logic { op, left, right } => {
+            let left_type = type_of(left, scope, uses, table)?;
+            let right_type = type_of(right, scope, uses, table)?;
+            if left_type != Type::Bool || right_type != Type::Bool {
+                return Err(format!("operator '{}' needs Bool operands, found {:?} and {:?} (compare them, e.g. x > 0)", op, left_type, right_type));
+            }
+            Ok(Type::Bool)
+        }
+        Expr::Not(value) => match type_of(value, scope, uses, table)? {
+            Type::Bool => Ok(Type::Bool),
+            other => Err(format!("operator 'not' needs a Bool, found {:?} (compare it, e.g. x == 0)", other)),
+        },
         Expr::Var(name) => scope
             .get(name)
             .copied()

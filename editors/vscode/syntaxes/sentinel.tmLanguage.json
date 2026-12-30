@@ -57,9 +57,10 @@
     },
     "operator": {
       "patterns": [
+        { "match": "\\b(and|or|not)\\b", "name": "keyword.operator.logical.sentinel" },
         { "match": "->", "name": "punctuation.separator.return-type.sentinel" },
         { "match": "==|!=|<=|>=|<|>", "name": "keyword.operator.comparison.sentinel" },
-        { "match": "[+\\-*/]", "name": "keyword.operator.arithmetic.sentinel" },
+        { "match": "[+\\-*/%]", "name": "keyword.operator.arithmetic.sentinel" },
         { "match": "=", "name": "keyword.operator.assignment.sentinel" }
       ]
     }

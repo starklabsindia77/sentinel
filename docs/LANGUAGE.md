@@ -4,7 +4,7 @@ This covers what the compiler accepts today. Each section says whether the featu
 
 ## Files and blocks
 
-A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line.
+A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line. Tabs can't indent, and hidden characters (control characters, marks that reorder text) are errors everywhere, even in comments.
 
 Compile errors start with the line they are on, e.g. `line 8: 'ping' needs the Net key, which this function does not list in uses`.
 
@@ -232,7 +232,7 @@ The type checker decides who may hold a key. The host (the Rust program running 
 - `read(file, path)` returns a `Result(Text)`. The host resolves `path` to its real path (relative to the directory `sentinel` runs in, with `.`, `..` and symlinks resolved) and gives:
   - ok with the contents, if the real path is an allowed file or is inside an allowed directory;
   - `err("path '...' is not covered by this File key, which covers only: ...")` for any other path, whether or not it exists. Fix the path, or have the host add `--allow-file`;
-  - `err("file not found")` if the path is covered but missing, and another err if it can't be read (a directory, or a file path ending in `/`).
+  - `err("file not found")` if the path is covered but missing, and another err if it can't be read (a directory, a pipe or device, a file path ending in `/`, or a path over 4096 bytes).
 - A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
 - `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6, drawn from the operating system's cryptographic random number generator. All six faces are equally likely.
 - The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
@@ -288,7 +288,9 @@ Every run has limits, and passing one stops the program:
 | `--max-memory MiB` | the module's linear memory | 128 | `program ran out of memory` |
 | `--max-output KiB` | bytes printed, newlines included | 1024 | `program printed more than N KiB` |
 
-Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit.
+Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit. Host calls cost fuel as well: `read` 400,000 plus 10 per byte, `roll` 2,000, `now` 500.
+
+Source has limits that no flag changes: 512 KiB for a program, and 20,000 words and symbols (some thousands of lines) for one function.
 
 ## Exports
 

@@ -86,6 +86,10 @@ fn is_key(ty: &str) -> bool {
 impl Program {
     /// Compiles `source`. Only `main` and the functions marked `export fn` can be called.
     pub fn compile(source: &str) -> Result<Program, CompileError> {
+        crate::on_own_stack(|| Program::compile_here(source)).map_err(CompileError::from)?
+    }
+
+    fn compile_here(source: &str) -> Result<Program, CompileError> {
         let (functions, records, locals) = crate::check(source).map_err(CompileError::from)?;
         let exports: Vec<Export> = functions
             .iter()
@@ -113,6 +117,10 @@ impl Program {
     /// The host fills every key parameter with a handle it issues for this call (or refuses, as
     /// `file_key` would), and main's Warden and `args` as `sentinel run` does.
     pub fn call(&self, name: &str, host: Host, args: &[Value]) -> Result<Outcome, CallError> {
+        crate::on_own_stack(|| self.call_here(name, host, args)).map_err(CallError::Runtime)?
+    }
+
+    fn call_here(&self, name: &str, host: Host, args: &[Value]) -> Result<Outcome, CallError> {
         let Some(export) = self.exports.iter().find(|e| e.name == name) else {
             let names: Vec<_> = self.exports.iter().map(|e| e.name.as_str()).collect();
             return Err(CallError::Refused(format!("'{name}' is not exported (callable: {}); mark it 'export fn' to call it", names.join(", "))));

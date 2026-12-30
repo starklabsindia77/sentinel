@@ -84,6 +84,10 @@ pub struct Parser {
 /// is an error instead of a stack overflow that would abort the whole process.
 const MAX_DEPTH: usize = 200;
 
+/// Compiling a function takes memory and time that grow faster than its length, so one function
+/// can be this long: some thousands of lines, at up to about 200 MiB to compile.
+const MAX_FUNCTION_TOKENS: usize = 20_000;
+
 impl Parser {
     pub fn new(tokens: Vec<(Token, usize)>) -> Self {
         let (tokens, lines) = tokens.into_iter().unzip();
@@ -145,6 +149,7 @@ impl Parser {
 
     pub fn parse_function(&mut self) -> Result<Function, String> {
         let line = self.line();
+        let start = self.pos;
         self.expect(Token::Keyword("fn".to_string()))?;
         let name = self.expect_ident()?;
 
@@ -186,6 +191,9 @@ impl Parser {
         }
 
         let body = self.parse_block()?;
+        if self.pos - start > MAX_FUNCTION_TOKENS {
+            return Err(format!("function '{name}' is too long: {} words and symbols, and the limit is {MAX_FUNCTION_TOKENS} (split it up)", self.pos - start));
+        }
 
         Ok(Function { line, name, exported: false, params, return_type, uses, body })
     }

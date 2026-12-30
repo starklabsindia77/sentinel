@@ -101,6 +101,6 @@ Some error messages name `sentinel run` flags (`--max-fuel`, `--allow-file`); fr
 
 ## What it does not protect
 
-The sandbox limits the Sentinel program, not your app. What you grant is the whole policy, and compiling isn't fuel-limited. See [docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md) for the full list of what is and isn't guaranteed. Sentinel is a research prototype and hasn't had an outside security review.
+The sandbox limits the Sentinel program, not your app. What you grant is the whole policy, and compiling is limited by source size (512 KiB), not by fuel. See [docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md) for the full list of what is and isn't guaranteed. Sentinel is a research prototype and hasn't had an outside security review.
 
 The language itself is described in [docs/LANGUAGE.md](../docs/LANGUAGE.md).

@@ -242,8 +242,27 @@ def test_wrong_types_are_refused(prog):
 def test_self_containing_values_are_refused(prog):
     loop = []
     loop.append(loop)
-    with pytest.raises(TypeError, match="nest at most two deep"):
+    with pytest.raises(TypeError, match="contains itself"):
         prog.call("grade", Host(), "a", loop)
+    deep = []
+    for _ in range(100_000):
+        deep = [deep]
+    with pytest.raises(TypeError, match="nested more than 100 deep"):
+        prog.call("grade", Host(), "a", deep)
+
+
+def test_nested_values_cross_both_ways():
+    prog = Program.compile(
+        "record Item:\n    name: Text\n    cents: Int\n\n"
+        "record Order:\n    first: Item\n    items: List(Item)\n\n"
+        "export fn same(orders: List(Order)) -> List(Order):\n    return orders\n"
+    )
+    item = {"name": "zoë", "cents": -1}
+    # The same dict used twice is not a value inside itself.
+    orders = [{"first": item, "items": [item, item]}, {"first": item, "items": []}]
+    assert prog.call("same", Host(), orders).value == orders
+    with pytest.raises(TypeError, match="field 'cents': expected Int"):
+        prog.call("same", Host(), [{"first": item, "items": [{"name": "a", "cents": "1"}]}])
 
 
 def test_each_call_is_fresh(prog):

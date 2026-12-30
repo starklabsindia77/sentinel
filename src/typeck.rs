@@ -5,15 +5,15 @@ type Kinds = HashMap<String, &'static str>;
 
 use crate::parser::{Expr, Function, Record, Stmt, StmtKind};
 
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum Type {
+#[derive(PartialEq, Clone, Copy)]
+enum Type<'a> {
     Int,
     Bool,
     Text,
-    Result(Payload),
-    List(Payload),
-    /// A program's record type, by its place in the program's list of records.
-    Record(usize),
+    Result(Payload<'a>),
+    List(Item<'a>),
+    /// A program's record type, by name.
+    Record(&'a str),
     Warden,
     File,
     Net,
@@ -21,41 +21,94 @@ enum Type {
     Random,
 }
 
-/// What a Result can hold when it is ok, and what a List or a record field can hold.
-/// Keys are left out, so none of them can smuggle one.
-#[derive(Debug, PartialEq, Clone, Copy)]
-enum Payload {
+/// What a List can hold. Keys are left out here and in `Payload`, and a record field holds only a
+/// `Payload` too, so no List, Result or record can smuggle one, however deep the data goes.
+#[derive(PartialEq, Clone, Copy)]
+enum Item<'a> {
     Int,
     Bool,
     Text,
+    Record(&'a str),
 }
 
-impl Payload {
-    fn of(ty: Type) -> Option<Payload> {
+/// What a Result can hold when it is ok, and what a record field can hold.
+#[derive(PartialEq, Clone, Copy)]
+enum Payload<'a> {
+    Item(Item<'a>),
+    List(Item<'a>),
+}
+
+/// Types print as they are written in a program, in messages and for codegen.
+impl std::fmt::Debug for Type<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Type::Int => f.write_str("Int"),
+            Type::Bool => f.write_str("Bool"),
+            Type::Text => f.write_str("Text"),
+            Type::Result(payload) => write!(f, "Result({:?})", payload.ty()),
+            Type::List(item) => write!(f, "List({:?})", item.ty()),
+            Type::Record(name) => f.write_str(name),
+            Type::Warden => f.write_str("Warden"),
+            Type::File => f.write_str("File"),
+            Type::Net => f.write_str("Net"),
+            Type::Clock => f.write_str("Clock"),
+            Type::Random => f.write_str("Random"),
+        }
+    }
+}
+
+impl<'a> Item<'a> {
+    fn of(ty: Type<'a>) -> Option<Self> {
         match ty {
-            Type::Int => Some(Payload::Int),
-            Type::Bool => Some(Payload::Bool),
-            Type::Text => Some(Payload::Text),
+            Type::Int => Some(Item::Int),
+            Type::Bool => Some(Item::Bool),
+            Type::Text => Some(Item::Text),
+            Type::Record(name) => Some(Item::Record(name)),
             _ => None,
         }
     }
 
-    fn ty(self) -> Type {
+    fn ty(self) -> Type<'a> {
         match self {
-            Payload::Int => Type::Int,
-            Payload::Bool => Type::Bool,
-            Payload::Text => Type::Text,
+            Item::Int => Type::Int,
+            Item::Bool => Type::Bool,
+            Item::Text => Type::Text,
+            Item::Record(name) => Type::Record(name),
         }
     }
 }
 
-impl Type {
+impl<'a> Payload<'a> {
+    fn of(ty: Type<'a>) -> Option<Self> {
+        match ty {
+            Type::List(item) => Some(Payload::List(item)),
+            other => Item::of(other).map(Payload::Item),
+        }
+    }
+
+    fn ty(self) -> Type<'a> {
+        match self {
+            Payload::Item(item) => item.ty(),
+            Payload::List(item) => Type::List(item),
+        }
+    }
+}
+
+impl Type<'_> {
     fn is_key(self) -> bool {
         matches!(self, Type::File | Type::Net | Type::Clock | Type::Random)
     }
 }
 
-fn type_from_name(name: &str) -> Result<Type, String> {
+const LIST_HOLDS: &str = "can hold Int, Bool, Text or a record";
+const HOLDS: &str = "can hold Int, Bool, Text, a record or a List";
+
+/// The type written `name`, which may be or hold one of `records`.
+fn type_named<'a>(name: &str, records: &'a [Record]) -> Result<Type<'a>, String> {
+    if let Some(record) = records.iter().find(|record| record.name == name) {
+        return Ok(Type::Record(&record.name));
+    }
+    let inside = |prefix: &str| name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(')'));
     match name {
         "Int" => Ok(Type::Int),
         "Bool" => Ok(Type::Bool),
@@ -65,24 +118,32 @@ fn type_from_name(name: &str) -> Result<Type, String> {
         "Net" => Ok(Type::Net),
         "Clock" => Ok(Type::Clock),
         "Random" => Ok(Type::Random),
-        other => {
-            let inner = |prefix: &str| other.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(')'));
-            let payload = |what: &str, inner: &str| {
-                type_from_name(inner)
-                    .ok()
-                    .and_then(Payload::of)
-                    .ok_or_else(|| format!("{} can hold Int, Bool or Text, not '{}'", what, inner))
-            };
-            if let Some(inside) = inner("Result(") {
-                payload("Result", inside).map(Type::Result)
-            } else if let Some(inside) = inner("List(") {
-                payload("List", inside).map(Type::List)
+        _ => {
+            if let Some(inner) = inside("Result(") {
+                let payload = type_named(inner, records).ok().and_then(Payload::of);
+                payload.map(Type::Result).ok_or_else(|| format!("Result {HOLDS}, not '{inner}'"))
+            } else if let Some(inner) = inside("List(") {
+                let item = type_named(inner, records).ok().and_then(Item::of);
+                item.map(Type::List).ok_or_else(|| format!("List {LIST_HOLDS}, not '{inner}'{}", wrap_hint(inner)))
             } else {
-                Err(format!("unknown type '{}'", other))
+                Err(format!("unknown type '{name}'"))
             }
         }
     }
 }
+
+fn wrap_hint(inner: &str) -> &'static str {
+    if inner.starts_with("List(") { " (put the inner List in a record)" } else { "" }
+}
+
+/// A built-in type, never one of the program's records.
+fn type_from_name(name: &str) -> Result<Type<'static>, String> {
+    type_named(name, &[])
+}
+
+/// How many records may sit inside each other. With no record inside itself, this bounds how deep
+/// any value goes, so the host can copy one in or out without running out of stack.
+const MAX_RECORD_DEPTH: usize = 32;
 
 /// Every function and record in the program, by name.
 struct Table<'a> {
@@ -90,41 +151,32 @@ struct Table<'a> {
     records: &'a [Record],
 }
 
-impl Table<'_> {
-    fn record(&self, name: &str) -> Option<usize> {
-        self.records.iter().position(|record| record.name == name)
+impl<'a> Table<'a> {
+    fn record(&self, name: &str) -> Option<&'a Record> {
+        self.records.iter().find(|record| record.name == name)
     }
 
-    /// A type name that may also be one of the program's records.
-    fn ty(&self, name: &str) -> Result<Type, String> {
-        self.record(name).map(Type::Record).map_or_else(|| type_from_name(name), Ok)
-    }
-
-    /// How codegen sees a type: records by name, everything else as it is written.
-    fn name(&self, ty: Type) -> String {
-        match ty {
-            Type::Record(index) => self.records[index].name.clone(),
-            other => format!("{:?}", other),
-        }
+    fn ty(&self, name: &str) -> Result<Type<'a>, String> {
+        type_named(name, self.records)
     }
 }
 
 struct Builtin {
-    needs: Option<Type>,
-    params: Vec<Type>,
-    returns: Option<Type>,
+    needs: Option<Type<'static>>,
+    params: Vec<Type<'static>>,
+    returns: Option<Type<'static>>,
 }
 
 fn builtin(name: &str) -> Option<Builtin> {
-    let key = |needs: Type, param: Type, returns: Type| Some(Builtin { needs: Some(needs), params: vec![param], returns: Some(returns) });
+    let key = |needs: Type<'static>, param: Type<'static>, returns: Type<'static>| Some(Builtin { needs: Some(needs), params: vec![param], returns: Some(returns) });
     match name {
         // print needs no key: its output goes only to the host.
         "print" => Some(Builtin { needs: None, params: vec![Type::Text], returns: None }),
         "len" => Some(Builtin { needs: None, params: vec![Type::Text], returns: Some(Type::Int) }),
         // Division the program can handle: a zero divisor or an overflow is an err, not a trap.
-        "div" => Some(Builtin { needs: None, params: vec![Type::Int, Type::Int], returns: Some(Type::Result(Payload::Int)) }),
+        "div" => Some(Builtin { needs: None, params: vec![Type::Int, Type::Int], returns: Some(Type::Result(Payload::Item(Item::Int))) }),
         // read(file, path): the host checks path against what the File key covers.
-        "read" => Some(Builtin { needs: Some(Type::File), params: vec![Type::File, Type::Text], returns: Some(Type::Result(Payload::Text)) }),
+        "read" => Some(Builtin { needs: Some(Type::File), params: vec![Type::File, Type::Text], returns: Some(Type::Result(Payload::Item(Item::Text))) }),
         "fetch" => key(Type::Net, Type::Net, Type::Int),
         "now" => key(Type::Clock, Type::Clock, Type::Int),
         "roll" => key(Type::Random, Type::Random, Type::Int),
@@ -140,6 +192,7 @@ fn builtin(name: &str) -> Option<Builtin> {
 /// so codegen can pick wasm types and instructions.
 pub fn check_program(functions: &[Function], records: &[Record]) -> Result<Vec<HashMap<String, String>>, String> {
     let reserved = |name: &str| builtin(name).is_some() || name == "ok" || name == "err";
+    let mut depths: Vec<usize> = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let at = |e: String| format!("line {}: {}", record.line, e);
         if reserved(&record.name) || type_from_name(&record.name).is_ok() || record.name == "Result" || record.name == "List" {
@@ -148,15 +201,32 @@ pub fn check_program(functions: &[Function], records: &[Record]) -> Result<Vec<H
         if records[..index].iter().any(|other| other.name == record.name) || functions.iter().any(|f| f.name == record.name) {
             return Err(at(format!("'{}' is defined twice", record.name)));
         }
+        let mut depth = 1;
         for (place, field) in record.fields.iter().enumerate() {
             if record.fields[..place].iter().any(|other| other.name == field.name) {
                 return Err(at(format!("record '{}' has field '{}' twice", record.name, field.name)));
             }
-            // Same rule as List and Result, so a record can never carry a key or the Warden.
-            if type_from_name(&field.ty).ok().and_then(Payload::of).is_none() {
-                return Err(at(format!("a record field can hold Int, Bool or Text, not '{}'", field.ty)));
+            // Only records above this one can be fields, so none can hold itself, even through others.
+            let inner = field.ty.strip_prefix("List(").and_then(|rest| rest.strip_suffix(')')).unwrap_or(&field.ty);
+            if inner == record.name {
+                return Err(at(format!("record '{}' cannot contain itself", record.name)));
+            }
+            if records[index..].iter().any(|later| later.name == inner) {
+                return Err(at(format!("record '{}' uses '{inner}', which must be declared above it", record.name)));
+            }
+            // Same rule as Result, so a record can never carry a key or the Warden.
+            if type_named(&field.ty, &records[..index]).ok().and_then(Payload::of).is_none() {
+                let hint = field.ty.strip_prefix("List(").map_or("", wrap_hint);
+                return Err(at(format!("a record field {HOLDS}, not '{}'{hint}", field.ty)));
+            }
+            if let Some(above) = records[..index].iter().position(|above| above.name == inner) {
+                depth = depth.max(depths[above] + 1);
             }
         }
+        if depth > MAX_RECORD_DEPTH {
+            return Err(at(format!("record '{}' nests records more than {MAX_RECORD_DEPTH} deep", record.name)));
+        }
+        depths.push(depth);
     }
     let mut table = Table { functions: HashMap::new(), records };
     for function in functions {
@@ -232,7 +302,7 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
             )));
         }
         // The host fills main's parameters itself: the Warden, and the values after `--` on the command line.
-        if function.name == "main" && ty != Type::Warden && ty != Type::List(Payload::Text) {
+        if function.name == "main" && ty != Type::Warden && ty != Type::List(Item::Text) {
             return Err(at(format!(
                 "main's parameters can only be 'warden: Warden' and 'args: List(Text)' (the command-line values after --), but '{}' is {}",
                 param.name, param.ty
@@ -261,7 +331,7 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
         )));
     }
 
-    Ok(declared.into_iter().map(|(name, ty)| (name, table.name(ty))).collect())
+    Ok(declared.into_iter().map(|(name, ty)| (name, format!("{ty:?}"))).collect())
 }
 
 /// Checks a block and reports whether every path through it returns.
@@ -269,15 +339,15 @@ fn check_function(function: &Function, table: &Table) -> Result<HashMap<String, 
 /// `declared` is every name in the function with its type, since wasm locals are function-wide and can't repeat;
 /// `kinds` says how each was made. `in_loop` is whether a `break` here has a loop to leave.
 #[allow(clippy::too_many_arguments)]
-fn check_block(
+fn check_block<'a>(
     body: &[Stmt],
-    return_type: Option<Type>,
-    mut scope: HashMap<String, Type>,
-    declared: &mut HashMap<String, Type>,
+    return_type: Option<Type<'a>>,
+    mut scope: HashMap<String, Type<'a>>,
+    declared: &mut HashMap<String, Type<'a>>,
     kinds: &mut Kinds,
     in_loop: bool,
-    uses: &[Type],
-    table: &Table,
+    uses: &[Type<'a>],
+    table: &Table<'a>,
 ) -> Result<bool, String> {
     let mut always_returns = false;
     for stmt in body {
@@ -360,7 +430,7 @@ fn check_block(
                     other => return Err(at(format!("match needs a Result, found {:?}", other))),
                 };
                 // Each arm's name is visible only in that arm, but still unique in the function.
-                let mut arm = |name: &String, ty: Type, body: &[Stmt]| -> Result<bool, String> {
+                let mut arm = |name: &String, ty: Type<'a>, body: &[Stmt]| -> Result<bool, String> {
                     if declared.insert(name.clone(), ty).is_some() {
                         return Err(at(format!("'{}' is already declared", name)));
                     }
@@ -404,12 +474,12 @@ fn check_block(
     Ok(always_returns)
 }
 
-fn type_of(
+fn type_of<'a>(
     expr: &Expr,
-    scope: &HashMap<String, Type>,
-    uses: &[Type],
-    table: &Table,
-) -> Result<Type, String> {
+    scope: &HashMap<String, Type<'a>>,
+    uses: &[Type<'a>],
+    table: &Table<'a>,
+) -> Result<Type<'a>, String> {
     match expr {
         Expr::Int(_) => Ok(Type::Int),
         Expr::Bool(_) => Ok(Type::Bool),
@@ -457,74 +527,75 @@ fn type_of(
                 Some(item) => type_of(item, scope, uses, table)?,
                 None => return Err("an empty list [] needs a known type: return it, give the let a type, or pass it as an argument".to_string()),
             };
-            let payload = Payload::of(first).ok_or_else(|| format!("a List can hold Int, Bool or Text, not {:?}", first))?;
+            let item_type = Item::of(first).ok_or_else(|| format!("a List {LIST_HOLDS}, not {first:?}{}", wrap_hint(&format!("{first:?}"))))?;
             for item in &items[1..] {
                 let found = type_of(item, scope, uses, table)?;
                 if found != first {
                     return Err(format!("list items must all be {:?}, found {:?}", first, found));
                 }
             }
-            Ok(Type::List(payload))
+            Ok(Type::List(item_type))
         }
         Expr::Index { list, index } => {
-            let payload = match type_of(list, scope, uses, table)? {
-                Type::List(payload) => payload,
+            let item = match type_of(list, scope, uses, table)? {
+                Type::List(item) => item,
                 other => return Err(format!("only a List can be indexed, found {:?}", other)),
             };
             let found = type_of(index, scope, uses, table)?;
             if found != Type::Int {
                 return Err(format!("a list index must be Int, found {:?}", found));
             }
-            Ok(payload.ty())
+            Ok(item.ty())
         }
         Expr::Field { value, field } => match type_of(value, scope, uses, table)? {
-            Type::Record(index) => {
-                let record = &table.records[index];
-                match record.fields.iter().find(|f| &f.name == field) {
-                    Some(found) => table.ty(&found.ty),
-                    None => Err(format!("record '{}' has no field '{}'", record.name, field)),
-                }
-            }
+            Type::Record(name) => match table.record(name).and_then(|r| r.fields.iter().find(|f| &f.name == field)) {
+                Some(found) => table.ty(&found.ty),
+                None => Err(format!("record '{name}' has no field '{field}'")),
+            },
             other => Err(format!("only a record has fields, found {:?}", other)),
         },
     }
 }
 
-/// Like `type_of`, but `err(..)` takes its Result type from what is expected here.
-fn type_with(
+/// Like `type_of`, but `err(..)`, `[]` and `ok([])` take their type from what is expected here.
+fn type_with<'a>(
     expr: &Expr,
-    expected: Option<Type>,
-    scope: &HashMap<String, Type>,
-    uses: &[Type],
-    table: &Table,
-) -> Result<Type, String> {
+    expected: Option<Type<'a>>,
+    scope: &HashMap<String, Type<'a>>,
+    uses: &[Type<'a>],
+    table: &Table<'a>,
+) -> Result<Type<'a>, String> {
     match (expr, expected) {
         (Expr::Call { name, args }, Some(result @ Type::Result(_))) if name == "err" => {
             check_args(name, &[Type::Text], args, scope, uses, table)?;
             Ok(result)
+        }
+        (Expr::Call { name, args }, Some(Type::Result(payload))) if name == "ok" && args.len() == 1 => {
+            ok_type(type_with(&args[0], Some(payload.ty()), scope, uses, table)?)
         }
         (Expr::List(items), Some(list @ Type::List(_))) if items.is_empty() => Ok(list),
         _ => type_of(expr, scope, uses, table),
     }
 }
 
+/// The type of `ok(value)`.
+fn ok_type(value: Type) -> Result<Type, String> {
+    Payload::of(value).map(Type::Result).ok_or_else(|| format!("ok(...) {HOLDS}, not {value:?}"))
+}
+
 /// The type a call returns, or None for one that returns nothing.
-fn call_type(
+fn call_type<'a>(
     name: &str,
     args: &[Expr],
-    scope: &HashMap<String, Type>,
-    uses: &[Type],
-    table: &Table,
-) -> Result<Option<Type>, String> {
+    scope: &HashMap<String, Type<'a>>,
+    uses: &[Type<'a>],
+    table: &Table<'a>,
+) -> Result<Option<Type<'a>>, String> {
     if name == "ok" {
         if args.len() != 1 {
             return Err(format!("'ok' takes 1 argument(s), got {}", args.len()));
         }
-        let found = type_of(&args[0], scope, uses, table)?;
-        return match Payload::of(found) {
-            Some(payload) => Ok(Some(Type::Result(payload))),
-            None => Err(format!("ok(...) can hold Int, Bool or Text, not {:?}", found)),
-        };
+        return ok_type(type_of(&args[0], scope, uses, table)?).map(Some);
     }
     if name == "err" {
         return Err("err(...) needs a known Result type: return it, give the let a type, or pass it as an argument".to_string());
@@ -549,13 +620,13 @@ fn call_type(
         return Ok(call.returns);
     }
 
-    if let Some(index) = table.record(name) {
+    if let Some(record) = table.record(name) {
         let mut field_types = Vec::new();
-        for field in &table.records[index].fields {
+        for field in &record.fields {
             field_types.push(table.ty(&field.ty)?);
         }
         check_args(name, &field_types, args, scope, uses, table)?;
-        return Ok(Some(Type::Record(index)));
+        return Ok(Some(Type::Record(&record.name)));
     }
 
     let callee = match table.functions.get(name) {
@@ -585,13 +656,13 @@ fn call_type(
     callee.return_type.as_deref().map(|name| table.ty(name)).transpose()
 }
 
-fn check_args(
+fn check_args<'a>(
     name: &str,
-    params: &[Type],
+    params: &[Type<'a>],
     args: &[Expr],
-    scope: &HashMap<String, Type>,
-    uses: &[Type],
-    table: &Table,
+    scope: &HashMap<String, Type<'a>>,
+    uses: &[Type<'a>],
+    table: &Table<'a>,
 ) -> Result<(), String> {
     if args.len() != params.len() {
         // The one signature that changed: say what to write.

@@ -13,9 +13,9 @@ use sentinel::{CallError, Value};
 create_exception!(sentinel, CompileError, PyException, "The program did not compile; `.line` (or None) says where, `.message` what.");
 create_exception!(sentinel, RuntimeError, PyRuntimeError, "The program stopped: a trap, a limit, or a key this Host does not grant.");
 
-/// Sentinel values nest at most this deep (a List or record of plain values), so a deeper or
-/// self-containing Python value is refused before it can recurse without end.
-const MAX_DEPTH: usize = 2;
+/// More than the compiler lets any type nest (32 records, each in a List), so a deeper Python value
+/// fits no parameter and is refused before it uses up the stack.
+const MAX_DEPTH: usize = 100;
 
 /// What a call may use. Everything is refused unless allowed here; Net is never granted.
 #[pyclass(frozen, module = "sentinel")]
@@ -130,7 +130,7 @@ impl Program {
         if args.is_some() && name != "main" {
             return Err(PyTypeError::new_err("args= are main's command-line values; pass other functions' values positionally"));
         }
-        let values = values.iter().map(|v| to_value(&v, 0)).collect::<PyResult<Vec<_>>>()?;
+        let values = values.iter().map(|v| to_value(&v, &mut Vec::new())).collect::<PyResult<Vec<_>>>()?;
         let host = host.for_call(args.unwrap_or_default());
         match py.detach(|| self.inner.call(name, host, &values)) {
             Ok(outcome) => Ok(CallResult {
@@ -148,12 +148,19 @@ impl Program {
 
 /// A Python value as a Sentinel one: bool, int (which must fit 64 bits), str, list or tuple,
 /// and dict with str keys for a record. Whether it fits the parameter is the library's call.
-fn to_value(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
-    let nested = |items: Vec<Bound<'_, PyAny>>| {
-        if depth >= MAX_DEPTH {
-            return Err(PyTypeError::new_err("Sentinel values nest at most two deep (a list or record of plain values)"));
+/// `around` is the lists and dicts `obj` is in, outermost first.
+fn to_value(obj: &Bound<'_, PyAny>, around: &mut Vec<*mut pyo3::ffi::PyObject>) -> PyResult<Value> {
+    let mut nested = |items: Vec<Bound<'_, PyAny>>| {
+        if around.contains(&obj.as_ptr()) {
+            return Err(PyTypeError::new_err("cannot pass a value that contains itself to Sentinel"));
         }
-        items.iter().map(|item| to_value(item, depth + 1)).collect::<PyResult<Vec<_>>>()
+        if around.len() >= MAX_DEPTH {
+            return Err(PyTypeError::new_err(format!("cannot pass a value nested more than {MAX_DEPTH} deep to Sentinel")));
+        }
+        around.push(obj.as_ptr());
+        let values = items.iter().map(|item| to_value(item, around)).collect::<PyResult<Vec<_>>>();
+        around.pop();
+        values
     };
     if obj.is_instance_of::<PyBool>() {
         Ok(Value::Bool(obj.extract()?))

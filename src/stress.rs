@@ -5,16 +5,16 @@ use crate::{check_source, compile, run};
 use crate::host::Host;
 
 /// xorshift64: small, seeded, no dependency.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         (self.next() % n.max(1) as u64) as usize
     }
 }
@@ -158,6 +158,8 @@ fn deep_nesting_is_an_error_not_a_crash() {
     }
     cases.extend([
         format!("fn main() -> Int:\n    return {}1\n", "-".repeat(n)),
+        format!("fn f(x: {}Int{}) -> Int:\n    return 0\n", "List(".repeat(n), ")".repeat(n)),
+        format!("record R:\n    x: {}Int{}\n", "Result(".repeat(n), ")".repeat(n)),
         format!("fn main() -> Bool:\n    return {}true\n", "not ".repeat(n)),
         format!("fn main() -> Bool:\n    return true{}\n", " and true".repeat(n)),
         format!("fn main() -> Bool:\n    return true{}\n", " or true and true".repeat(n)),
@@ -204,8 +206,8 @@ fn key_bypass_attempts_are_rejected() {
         ("needs the File key", "fn r(f: File, n: Int) -> Int:\n    if n == 0:\n        let t = read(f, \"x\")\n        return 0\n    return r(f, n - 1)\n\nfn main(warden: Warden) -> Int uses File:\n    return r(file_key(warden), 3)\n".into()),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let f = file_key(warden)\n    return 0\n".into()),
         // a key can't go in a List, by type, literal, or mixed in with Ints, and an item is never a key
-        ("List can hold Int, Bool or Text, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
-        ("List can hold Int, Bool or Text, not 'Warden'", "fn main(warden: Warden) -> List(Warden):\n    return [warden]\n".into()),
+        ("List can hold Int, Bool, Text or a record, not 'File'", format!("fn h(l: List(File)) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
+        ("List can hold Int, Bool, Text or a record, not 'Warden'", "fn main(warden: Warden) -> List(Warden):\n    return [warden]\n".into()),
         ("not File", format!("{main_file}    let l = [file_key(warden)]\n    return 0\n")),
         ("not Warden", format!("{main_file}    let l = [warden]\n    return len(l)\n")),
         ("must all be Int, found File", format!("{main_file}    let l = [1, file_key(warden)]\n    return 0\n")),
@@ -214,10 +216,19 @@ fn key_bypass_attempts_are_rejected() {
         ("only a List can be indexed, found File", format!("{main_file}    let f = file_key(warden)\n    return f[0]\n")),
         // a record field can't be a key, and a record or its fields never pass for one
         ("not 'Warden'", "record Box:\n    w: Warden\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
-        ("not 'List(Int)'", format!("record Box:\n    l: List(Int)\n\n{main_file}    return 0\n")),
+        // nor however deep the data goes: in a List field, a record in a record, or a Result of either
+        ("not 'List(File)'", format!("record Box:\n    l: List(File)\n\n{main_file}    return 0\n")),
+        ("not 'Result(File)'", format!("record Box:\n    l: Result(File)\n\n{main_file}    return 0\n")),
+        ("not 'Warden'", format!("record In:\n    w: Warden\n\nrecord Out:\n    i: List(In)\n\n{main_file}    return 0\n")),
+        ("Result can hold", format!("fn h(r: Result(List(File))) -> Int uses File:\n    return 0\n\n{main_file}    return 0\n")),
+        ("not File", format!("{main_file}    let r = ok([file_key(warden)])\n    return 0\n")),
+        ("expected Int, found Warden", format!("record In:\n    n: Int\n\nrecord Out:\n    i: In\n\n{main_file}    let o = Out(In(warden))\n    return 0\n")),
+        ("expected In, found File", format!("record In:\n    n: Int\n\nrecord Out:\n    i: In\n\n{main_file}    let o = Out(file_key(warden))\n    return 0\n")),
+        ("expected File, found Int", format!("record In:\n    n: Int\n\nrecord Out:\n    i: List(In)\n\n{main_file}    let t = read(Out([In(1)]).i[0].n, \"x\")\n    return 0\n")),
+        ("expected File, found In", format!("record In:\n    n: Int\n\n{main_file}    let t = read([In(1)][0], \"x\")\n    return 0\n")),
         ("expected Int, found File", format!("record Box:\n    n: Int\n\n{main_file}    let b = Box(file_key(warden))\n    return 0\n")),
         ("expected File, found Int", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1).n, \"x\")\n    return 0\n")),
-        ("expected File, found Record", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1), \"x\")\n    return 0\n")),
+        ("expected File, found Box", format!("record Box:\n    n: Int\n\n{main_file}    let t = read(Box(1), \"x\")\n    return 0\n")),
         ("only a record has fields, found File", format!("{main_file}    return file_key(warden).n\n")),
         ("built-in name and cannot be a record", format!("record File:\n    n: Int\n\n{main_file}    return 0\n")),
         ("built-in name and cannot be a record", "record file_key:\n    n: Int\n\nfn main(warden: Warden) -> Int:\n    return 0\n".into()),
@@ -236,7 +247,7 @@ fn key_bypass_attempts_are_rejected() {
         ("key can never be reassigned", format!("{main_file}    let f = file_key(warden)\n    for i in range(0, 2):\n        f = file_key(warden)\n    return 0\n")),
         ("needs Int, found File", format!("{main_file}    let n = 0\n    n = file_key(warden)\n    return n\n")),
         ("needs Text, found Clock", "fn main(warden: Warden) -> Int uses Clock:\n    let t = \"x\"\n    t = clock_key(warden)\n    return 0\n".into()),
-        ("ok(...) can hold Int, Bool or Text", format!("{main_file}    let r = ok(1)\n    r = ok(file_key(warden))\n    return 0\n")),
+        ("ok(...) can hold Int, Bool, Text, a record or a List, not File", format!("{main_file}    let r = ok(1)\n    r = ok(file_key(warden))\n    return 0\n")),
         ("needs the File key", "fn main(warden: Warden) -> Int:\n    let n = 0\n    n = len(read_or(file_key(warden), \"x\", \"y\"))\n    return n\n".into()),
         ("unknown name 'f'", format!("{main_file}    f = file_key(warden)\n    return 0\n")),
         // passes the type checker; the host still refuses Net
@@ -750,4 +761,125 @@ fn exports_reach_no_inner_function_and_smuggle_no_key() {
     for name in ["inner", "size", "when", "call_home", "twice"] {
         assert_eq!(wat.contains(&format!("(export \"{name}\")")), name != "inner", "{name}");
     }
+}
+
+/// Work the host does for a program must meet the limits too: each of these once hung, ran for
+/// hours or used memory far past its limit.
+#[test]
+fn host_calls_meet_the_limits() {
+    let tmp = std::env::temp_dir().join(format!("sentinel-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dir = tmp.to_str().unwrap().replace('\\', "/");
+    std::fs::File::create(tmp.join("huge")).unwrap().set_len(8 << 30).unwrap();
+    std::fs::write(tmp.join("small"), "x").unwrap();
+    // `body` runs with every key, 4 MiB of memory and enough fuel for a few hundred reads.
+    let run = |body: &str| {
+        let mut host = Host::allowing_file(&tmp).allow_clock().allow_random();
+        host.max_memory = 4 << 20;
+        host.max_fuel = 100_000_000;
+        let src = format!("fn main(warden: Warden) uses File, Clock, Random:\n    let f = file_key(warden)\n{body}");
+        crate::compile_and_run_output(&src, "main", &[], host).map(|(_, out)| out)
+    };
+    let show = |path: &str| format!("    match read(f, \"{path}\"):\n        ok(t):\n            print(\"read\")\n        err(e):\n            print(e)\n");
+    let forever = |call: &str| format!("    for i in range(0, 9223372036854775807):\n        let r = {call}\n");
+
+    assert_eq!(run(&show(&format!("{dir}/small"))).unwrap(), "read\n");
+    // An 8 GiB file under a 4 MiB limit: only that much of it is ever read.
+    assert!(run(&show(&format!("{dir}/huge"))).unwrap_err().contains("out of memory (limit 4 MiB"));
+    // Reading a pipe with no writer would wait for ever.
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(tmp.join("pipe")).status().unwrap().success());
+        assert_eq!(run(&show(&format!("{dir}/pipe"))).unwrap(), "not a regular file\n");
+        assert_eq!(run(&show(&dir)).unwrap(), "not a regular file\n");
+    }
+    assert_eq!(run(&show(&"a/".repeat(3000))).unwrap(), "path is longer than 4096 bytes\n");
+    for call in [format!("read(f, \"{dir}/small\")"), "read(f, \"/no/such\")".into(), "now(clock_key(warden))".into(), "roll(random_key(warden))".into(), "file_key(warden)".into()] {
+        let started = std::time::Instant::now();
+        let err = run(&forever(&call)).unwrap_err();
+        assert!(err.contains("in function 'main': program ran out of fuel"), "{call}: {err}");
+        assert!(started.elapsed().as_secs() < 20, "{call} ran for {:?}", started.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Another process swaps an allowed directory for a link to a secret one, over and over, while a
+/// program reads through it. The secret must never come back, however the timing falls.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_directory_swapped_for_a_link_never_leaks() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = std::env::temp_dir().join(format!("sentinel-swap-{}", std::process::id()));
+    for (dir, text) in [("allowed/sub", "fine"), ("secret", "SECRET")] {
+        std::fs::create_dir_all(tmp.join(dir)).unwrap();
+        std::fs::write(tmp.join(dir).join("a.txt"), text).unwrap();
+    }
+    std::os::unix::fs::symlink(tmp.join("secret"), tmp.join("link")).unwrap();
+    let (sub, link, aside) = (tmp.join("allowed/sub"), tmp.join("link"), tmp.join("aside"));
+    let done = AtomicBool::new(false);
+    let mut host = Host::allowing_file(tmp.join("allowed"));
+    host.start();
+    let path = sub.join("a.txt");
+    let (mut fine, mut refused) = (0, 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                std::fs::rename(&sub, &aside).unwrap();
+                std::fs::rename(&link, &sub).unwrap();
+                std::fs::rename(&sub, &link).unwrap();
+                std::fs::rename(&aside, &sub).unwrap();
+            }
+        });
+        let started = std::time::Instant::now();
+        let mut leaked = false;
+        while !leaked && started.elapsed().as_secs() < 3 {
+            match host.read_path(path.to_str().unwrap()) {
+                Ok(bytes) if bytes == b"fine" => fine += 1,
+                Ok(_) => leaked = true,
+                Err(_) => refused += 1,
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        assert!(!leaked, "read a file outside the allowed directory after {fine} good reads");
+    });
+    assert!(fine > 0 && refused > 0, "the swap never got in the way: {fine} read, {refused} refused");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Compiling untrusted source is bounded, and source can't look different from what it does.
+#[test]
+fn oversized_and_misleading_source_is_rejected() {
+    let rejects = |src: &str, want: &str| {
+        let err = check_source(src).unwrap_err();
+        assert!(err.contains(want), "{err}");
+    };
+    let body = |lines: usize| format!("fn main() -> Int:\n    let x = 1\n{}    return x\n", "    x = x + 1\n".repeat(lines));
+    assert!(check_source(&body(3_000)).is_ok());
+    rejects(&body(4_000), "function 'main' is too long");
+    rejects(&"#\n".repeat(300_000), "the limit is 524288");
+    for c in ['\u{202E}', '\u{2066}', '\u{2028}', '\u{1b}', '\u{0}', '\r', '\u{85}'] {
+        for src in [format!("# note{c}x\nfn main():\n    print(\"a\")\n"), format!("fn main():\n    print(\"a{c}b\")\n"), format!("fn main():\n    print(\"a\") #{c}x\n")] {
+            rejects(&src, &format!("hidden character U+{:04X}", c as u32));
+        }
+    }
+    rejects("fn main():\n\tprint(\"a\")\n", "line 2: indent with spaces, not tabs");
+    rejects("fn main() -> Int:\n    if true:\n        return 1\n    \treturn 2\n", "line 4: indent with spaces, not tabs");
+    // Windows line endings, tabs elsewhere and other languages' text are all fine.
+    assert!(check_source("fn main():\r\n    print(\"नमस्ते\tשלום\")\t# हाँ\r\n\t\r\n").is_ok());
+}
+
+/// Running off the end of a small thread's stack would kill the host process.
+#[test]
+fn small_host_threads_are_safe() {
+    use crate::{CallError, Program, Value};
+    let deep = format!("export fn f(x: Int) -> Int:\n    return {}x{}\n", "f(".repeat(190), ")".repeat(190));
+    let endless = "export fn f(x: Int) -> Int:\n    return 1 + f(x + 1)\n";
+    let thread = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+        assert!(Program::compile(&deep).is_ok());
+        match Program::compile(endless).unwrap().call("f", Host::default(), &[Value::Int(1)]) {
+            Err(CallError::Runtime(e)) => assert!(e.contains("call stack exhausted"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    });
+    thread.unwrap().join().unwrap();
 }

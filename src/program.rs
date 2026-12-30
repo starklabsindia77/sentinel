@@ -86,6 +86,10 @@ fn is_key(ty: &str) -> bool {
 impl Program {
     /// Compiles `source`. Only `main` and the functions marked `export fn` can be called.
     pub fn compile(source: &str) -> Result<Program, CompileError> {
+        crate::on_own_stack(|| Program::compile_here(source)).map_err(CompileError::from)?
+    }
+
+    fn compile_here(source: &str) -> Result<Program, CompileError> {
         let (functions, records, locals) = crate::check(source).map_err(CompileError::from)?;
         let exports: Vec<Export> = functions
             .iter()
@@ -113,6 +117,10 @@ impl Program {
     /// The host fills every key parameter with a handle it issues for this call (or refuses, as
     /// `file_key` would), and main's Warden and `args` as `sentinel run` does.
     pub fn call(&self, name: &str, host: Host, args: &[Value]) -> Result<Outcome, CallError> {
+        crate::on_own_stack(|| self.call_here(name, host, args)).map_err(CallError::Runtime)?
+    }
+
+    fn call_here(&self, name: &str, host: Host, args: &[Value]) -> Result<Outcome, CallError> {
         let Some(export) = self.exports.iter().find(|e| e.name == name) else {
             let names: Vec<_> = self.exports.iter().map(|e| e.name.as_str()).collect();
             return Err(CallError::Refused(format!("'{name}' is not exported (callable: {}); mark it 'export fn' to call it", names.join(", "))));
@@ -124,6 +132,7 @@ impl Program {
             let how = if main { " (main's Warden and command-line values come from the host)" } else { " (keys are not arguments: the host issues them)" };
             return Err(CallError::Refused(format!("'{name}' takes {} argument(s) ({}), not {}{how}", given.len(), wanted.join(", "), args.len())));
         }
+        let max_result = host.max_memory;
         let (mut store, instance) = crate::instantiate(&self.engine, &self.module, host).map_err(CallError::Runtime)?;
         let mut params = Vec::new();
         let mut args = args.iter();
@@ -150,7 +159,7 @@ impl Program {
             (Some(ty), Some(raw)) => {
                 let raw = raw.i64().map(|n| n as u64).or_else(|| raw.i32().map(|n| n as u32 as u64)).unwrap_or(0);
                 let memory = instance.get_memory(&mut store, "rt.memory").ok_or_else(|| CallError::Runtime("runtime: module exports no memory".into()))?;
-                Some(self.read(memory.data(&store), ty, raw)?)
+                Some(self.read(memory.data(&store), ty, raw, &mut { max_result })?)
             }
             _ => None,
         };
@@ -200,27 +209,37 @@ impl Program {
     }
 
     /// The value of type `ty` that `raw` is (an Int or Bool, or a pointer), read from `data` with
-    /// every access bounds-checked.
-    fn read(&self, data: &[u8], ty: &str, raw: u64) -> Result<Value, CallError> {
+    /// every access bounds-checked. `left` is how many more bytes may be copied: one Text or List can
+    /// sit in a result many times over, and each use is copied, so a result could otherwise be far
+    /// bigger than the memory it came from.
+    fn read(&self, data: &[u8], ty: &str, raw: u64, left: &mut usize) -> Result<Value, CallError> {
         let bad = || CallError::Runtime(format!("runtime: the result is not a {ty} in memory"));
         let word = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize).ok_or_else(bad);
         let cell = |at: usize| data.get(at..at + 8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).ok_or_else(bad);
+        let mut take = |bytes: usize| {
+            *left = left.checked_sub(bytes).ok_or_else(|| CallError::Runtime("runtime: the result is bigger than the memory limit once copied out".into()))?;
+            Ok::<_, CallError>(())
+        };
         let at = raw as u32 as usize;
         match ty {
             "Int" => Ok(Value::Int(raw as i64)),
             "Bool" => Ok(Value::Bool(raw as u32 != 0)),
             "Text" => {
                 let len = word(at)?;
+                take(len)?;
                 let bytes = data.get(at + 4..at + 4 + len).ok_or_else(bad)?;
                 Ok(Value::Text(String::from_utf8_lossy(bytes).into_owned()))
             }
             list if list.starts_with("List(") => {
                 let inner = &list[5..list.len() - 1];
-                (0..word(at)?).map(|i| self.read(data, inner, cell(at + 4 + 8 * i)?)).collect::<Result<_, _>>().map(Value::List)
+                let len = word(at)?;
+                take(8 * len)?;
+                (0..len).map(|i| self.read(data, inner, cell(at + 4 + 8 * i)?, left)).collect::<Result<_, _>>().map(Value::List)
             }
             record => {
                 let (_, fields) = self.records.iter().find(|(name, _)| name == record).ok_or_else(bad)?;
-                let values = fields.iter().enumerate().map(|(i, (field, field_ty))| Ok((field.clone(), self.read(data, field_ty, cell(at + 4 + 8 * i)?)?)));
+                take(fields.iter().map(|(field, _)| 8 + field.len()).sum())?;
+                let values = fields.iter().enumerate().map(|(i, (field, field_ty))| Ok((field.clone(), self.read(data, field_ty, cell(at + 4 + 8 * i)?, left)?)));
                 values.collect::<Result<_, _>>().map(Value::Record)
             }
         }
@@ -281,6 +300,45 @@ mod tests {
         host.args = vec!["x".into()];
         assert_eq!(p.call("main", host, &[]).unwrap(), super::Outcome { value: Some(Value::Int(0)), output: "args: x\n".into() });
         assert_eq!(p.call("talk", Host::default(), &[Value::Int(2)]).unwrap().value, None);
+    }
+
+    const ORDERS: &str = "record Item:\n    name: Text\n    cents: Int\n\nrecord Order:\n    first: Item\n    items: List(Item)\n    notes: List(Text)\n\n\
+        export fn same(orders: List(Order)) -> List(Order):\n    return orders\n\n\
+        export fn total(o: Order) -> Int:\n    let t = o.first.cents\n    for i in range(0, len(o.items)):\n        t = t + o.items[i].cents\n    return t\n";
+
+    #[test]
+    fn nested_values_cross_both_ways() {
+        let p = Program::compile(ORDERS).unwrap();
+        let item = |name: &str, cents| Value::Record(vec![("name".into(), text(name)), ("cents".into(), Value::Int(cents))]);
+        let order = |items: Vec<Value>| Value::Record(vec![("first".into(), item("zoë", -1)), ("items".into(), Value::List(items)), ("notes".into(), Value::List(vec![text(""), text("n")]))]);
+        let orders = Value::List(vec![order(vec![]), order(vec![item("a", i64::MIN), item("", i64::MAX)])]);
+        assert_eq!(p.call("same", Host::default(), std::slice::from_ref(&orders)).unwrap().value, Some(orders));
+        assert_eq!(p.call("total", Host::default(), &[order(vec![item("a", 5), item("b", 7)])]).unwrap().value, Some(Value::Int(11)));
+        // A wrong value deep inside is refused too.
+        match p.call("total", Host::default(), &[order(vec![item("a", 5), text("b")])]) {
+            Err(CallError::Refused(e)) => assert!(e.contains("argument 'o' of 'total'") && e.contains("field 'items'") && e.contains("Item"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Each record holds the one below twice, so 31 small records spell out 2^30 when copied.
+    #[test]
+    fn a_result_that_blows_up_when_copied_is_stopped() {
+        let mut src = "record R0:\n    n: Int\n\n".to_string();
+        let mut body = "    let r0 = R0(1)\n".to_string();
+        for i in 1..31 {
+            src += &format!("record R{i}:\n    a: R{0}\n    b: R{0}\n\n", i - 1);
+            body += &format!("    let r{i} = R{i}(r{0}, r{0})\n", i - 1);
+        }
+        let p = Program::compile(&format!("{src}export fn f() -> R30:\n{body}    return r30\n\nexport fn g() -> List(Text):\n    let t = \"0123456789abcdef\"\n    for i in range(0, 14):\n        t = t + t\n    return [t, t, t, t, t, t, t, t]\n")).unwrap();
+        for name in ["f", "g"] {
+            let mut host = Host::default();
+            host.max_memory = 1 << 20;
+            match p.call(name, host, &[]) {
+                Err(CallError::Runtime(e)) => assert!(e.contains("bigger than the memory limit"), "{e}"),
+                other => panic!("{name}: {}", if other.is_ok() { "copied out" } else { "refused" }),
+            }
+        }
     }
 
     #[test]

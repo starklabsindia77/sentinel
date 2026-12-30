@@ -4,7 +4,7 @@ This covers what the compiler accepts today. Each section says whether the featu
 
 ## Files and blocks
 
-A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line.
+A program is a list of functions. Blocks are opened with `:` and indented with spaces, as in Python. `#` starts a comment that runs to the end of the line. Tabs can't indent, and hidden characters (control characters, marks that reorder text) are errors everywhere, even in comments.
 
 Compile errors start with the line they are on, e.g. `line 8: 'ping' needs the Net key, which this function does not list in uses`.
 
@@ -20,8 +20,8 @@ fn add(a: Int, b: Int) -> Int:
 | `Int` | 64-bit signed integer | `i64` |
 | `Bool` | `true` or `false` | `i32` |
 | `Text` | a string of bytes, usually UTF-8 | `i32` pointer into linear memory |
-| `Result(Int)`, `Result(Bool)`, `Result(Text)` | a value, or an error message | `i32` pointer into linear memory |
-| `List(Int)`, `List(Bool)`, `List(Text)` | a fixed sequence of values | `i32` pointer into linear memory |
+| `Result(T)`, where `T` is `Int`, `Bool`, `Text`, a record or a `List` | a value, or an error message | `i32` pointer into linear memory |
+| `List(T)`, where `T` is `Int`, `Bool`, `Text` or a record | a fixed sequence of values | `i32` pointer into linear memory |
 | a record, like `Point` | named fields, declared with `record` | `i32` pointer into linear memory |
 | `Warden`, `File`, `Net`, `Clock`, `Random` | permission keys | `i32` handle issued by the host |
 
@@ -86,9 +86,9 @@ fn main() -> Int:
 
 ## Result
 
-`Result(T)` holds either an ok value of type `T` (`Int`, `Bool` or `Text`) or an error message, which is always `Text`. It is one built-in type, not a general generic: `Result(File)` and `Result(Result(Int))` are rejected.
+`Result(T)` holds either an ok value of type `T` (`Int`, `Bool`, `Text`, a record or a `List`) or an error message, which is always `Text`. It is one built-in type, not a general generic: `Result(File)` and `Result(Result(Int))` are rejected.
 
-- `ok(v)` makes an ok Result. Its type comes from `v`, so `ok(3)` is a `Result(Int)`.
+- `ok(v)` makes an ok Result. Its type comes from `v`, so `ok(3)` is a `Result(Int)`. `ok([])` needs a known type, like `[]` itself.
 - `err("message")` makes an error. It can only appear where the Result type is already known: in a `return`, a `let` with a type, or as an argument.
 - The only way to look inside is `match`. Both arms are required, `ok` first:
 
@@ -125,14 +125,14 @@ let none: List(Int) = []
 return xs[len(xs) - 1]
 ```
 
-- `List(Int)`, `List(Bool)` and `List(Text)` are the only list types. `List` is built in, like `Result`; there are no general generics.
-- A list can't hold a key or the Warden, a `Result`, or another list. `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
+- A list holds `Int`, `Bool`, `Text` or one record type: `List(Point)`. `List` is built in, like `Result`; there are no general generics.
+- A list can't hold a key or the Warden, a `Result`, or another list (put the inner list in a record). `List(File)`, `[file_key(warden)]` and `[warden]` are all rejected, the same way `Result(File)` is.
 - A literal's items must all have the same type. An empty `[]` needs a known type: give the `let` a type, return it, or pass it as an argument.
 - `len(xs)` gives the number of items as an `Int`, the same as `len` on `Text`.
 - `xs[i]` needs an `Int` index and gives the item's type.
 - **An index outside `0` to `len(xs) - 1`, negative ones included, traps.** The program stops with a runtime error, the same as `/` by zero, and nothing is read outside the list. A `Result`-returning lookup may come later.
 - A list can't change after it is made: there is no append or item update. A `let` holding a list can be given a whole new list with `xs = [...]`. Lists have no `==`, `+` or `print`.
-- Layout: `[len: i32][item: 8 bytes]...`, with `Bool` and `Text` items widened to 8 bytes. Like Text, lists are never freed.
+- Layout: `[len: i32][item: 8 bytes]...`, with `Bool`, `Text` and record items widened to 8 bytes. Lists are freed the same way as Text.
 
 ## Records
 
@@ -151,8 +151,10 @@ fn main() -> Int:
 
 - `record Name:` at the top level, then one `field: Type` per indented line. Records can come before or after the functions that use them.
 - Build one with `Name(value, ...)`, giving every field in order. Read a field with `value.field`.
-- A field can hold only `Int`, `Bool` or `Text`: never a key, the Warden, a `List`, a `Result` or another record. `record Stash:` with a `file: File` field is rejected, the same as `List(File)`.
-- Records can't go in a `List` or a `Result` either. They have no `==`, `+` or `print`, and their fields can't change after the record is made.
+- A field can hold `Int`, `Bool`, `Text`, another record, or a `List`: never a key, the Warden or a `Result`. `record Stash:` with a `file: File` or `files: List(File)` field is rejected, the same as `List(File)`.
+- A record used in a field must be declared above, so no record can contain itself. Records can nest 32 deep.
+- Records can go in a `List` or a `Result`: `account.history[0].cents` reads a field of a record in a list in a record. See `examples/nested_data.sen`.
+- Records have no `==`, `+` or `print`, and their fields can't change after the record is made.
 - A record's name can't be a built-in type or function name, a function's name, or another record's name. Field names must be unique within a record.
 - Layout: the same as a `List` of its fields, with field offsets fixed at compile time.
 
@@ -230,7 +232,7 @@ The type checker decides who may hold a key. The host (the Rust program running 
 - `read(file, path)` returns a `Result(Text)`. The host resolves `path` to its real path (relative to the directory `sentinel` runs in, with `.`, `..` and symlinks resolved) and gives:
   - ok with the contents, if the real path is an allowed file or is inside an allowed directory;
   - `err("path '...' is not covered by this File key, which covers only: ...")` for any other path, whether or not it exists. Fix the path, or have the host add `--allow-file`;
-  - `err("file not found")` if the path is covered but missing, and another err if it can't be read (a directory, or a file path ending in `/`).
+  - `err("file not found")` if the path is covered but missing, and another err if it can't be read (a directory, a pipe or device, a file path ending in `/`, or a path over 4096 bytes).
 - A handle that isn't a File key still fails the call, because that is a broken program, not a missing file.
 - `now(clock)` returns Unix time in seconds. `roll(random)` returns a die roll, 1 to 6, drawn from the operating system's cryptographic random number generator. All six faces are equally likely.
 - The host grants no network yet, so `net_key` and `fetch` always fail at runtime.
@@ -286,7 +288,9 @@ Every run has limits, and passing one stops the program:
 | `--max-memory MiB` | the module's linear memory | 128 | `program ran out of memory` |
 | `--max-output KiB` | bytes printed, newlines included | 1024 | `program printed more than N KiB` |
 
-Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit.
+Fuel makes a runaway program stop the same way every time, wherever it runs: `examples/reject_runaway_fib.sen` (`fib(50)`) stops in under a second. Call depth is bounded too, by Wasmtime's stack limit. Host calls cost fuel as well: `read` 400,000 plus 10 per byte, `roll` 2,000, `now` 500.
+
+Source has limits that no flag changes: 512 KiB for a program, and 20,000 words and symbols (some thousands of lines) for one function.
 
 ## Exports
 

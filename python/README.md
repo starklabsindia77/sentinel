@@ -82,8 +82,8 @@ A key parameter (`file: File`, `clock: Clock`, ...) is not an argument. For ever
 | `Int` | `int` within 64 bits (else `OverflowError`); not `bool` | `int` |
 | `Bool` | `bool` | `bool` |
 | `Text` | `str` | `str` |
-| `List(Int)`, `List(Bool)`, `List(Text)` | `list` or `tuple` | `list` |
-| a record | `dict` with exactly the record's field names | `dict` |
+| `List(T)` | `list` or `tuple` of values that fit `T` | `list` |
+| a record | `dict` with exactly the record's field names, whose values can be lists and dicts too | `dict` |
 
 A value that doesn't fit the parameter raises `TypeError` before the program runs.
 
@@ -101,6 +101,6 @@ Some error messages name `sentinel run` flags (`--max-fuel`, `--allow-file`); fr
 
 ## What it does not protect
 
-The sandbox limits the Sentinel program, not your app. What you grant is the whole policy, and compiling isn't fuel-limited. See [docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md) for the full list of what is and isn't guaranteed. Sentinel is a research prototype and hasn't had an outside security review.
+The sandbox limits the Sentinel program, not your app. What you grant is the whole policy, and compiling is limited by source size (512 KiB), not by fuel. See [docs/SECURITY_MODEL.md](../docs/SECURITY_MODEL.md) for the full list of what is and isn't guaranteed. Sentinel is a research prototype and hasn't had an outside security review.
 
 The language itself is described in [docs/LANGUAGE.md](../docs/LANGUAGE.md).

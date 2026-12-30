@@ -84,6 +84,10 @@ pub struct Parser {
 /// is an error instead of a stack overflow that would abort the whole process.
 const MAX_DEPTH: usize = 200;
 
+/// Compiling a function takes memory and time that grow faster than its length, so one function
+/// can be this long: some thousands of lines, at up to about 200 MiB to compile.
+const MAX_FUNCTION_TOKENS: usize = 20_000;
+
 impl Parser {
     pub fn new(tokens: Vec<(Token, usize)>) -> Self {
         let (tokens, lines) = tokens.into_iter().unzip();
@@ -128,20 +132,24 @@ impl Parser {
         Err(format!("expected a name, found {}", describe(self.peek())))
     }
 
-    /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(Int)`.
+    /// A type name, or `Result(Inner)` / `List(Inner)`, kept as text like `Result(List(Int))`.
+    /// Which types may go inside which is the type checker's call.
     fn parse_type(&mut self) -> Result<String, String> {
         let name = self.expect_ident()?;
         if name != "Result" && name != "List" {
             return Ok(name);
         }
         self.expect(Token::Symbol('('))?;
-        let inner = self.expect_ident()?;
+        self.deeper()?;
+        let inner = self.parse_type()?;
+        self.depth -= 1;
         self.expect(Token::Symbol(')'))?;
         Ok(format!("{}({})", name, inner))
     }
 
     pub fn parse_function(&mut self) -> Result<Function, String> {
         let line = self.line();
+        let start = self.pos;
         self.expect(Token::Keyword("fn".to_string()))?;
         let name = self.expect_ident()?;
 
@@ -183,6 +191,9 @@ impl Parser {
         }
 
         let body = self.parse_block()?;
+        if self.pos - start > MAX_FUNCTION_TOKENS {
+            return Err(format!("function '{name}' is too long: {} words and symbols, and the limit is {MAX_FUNCTION_TOKENS} (split it up)", self.pos - start));
+        }
 
         Ok(Function { line, name, exported: false, params, return_type, uses, body })
     }

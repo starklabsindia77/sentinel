@@ -172,6 +172,15 @@ const RUNTIME: &str = r#"  (func $rt.alloc (export "rt.alloc") (param $n i32) (r
     local.get $b
     i32.load
     local.set $lb
+    ;; two 2 GiB Texts would wrap the length to 0
+    local.get $la
+    local.get $lb
+    i32.add
+    local.get $la
+    i32.lt_u
+    if
+      unreachable
+    end
     local.get $la
     local.get $lb
     i32.add
@@ -950,37 +959,49 @@ fn emit_block(stmts: &[Stmt], cx: &mut Cx, locals: &mut String, out: &mut String
 /// The wasm type of a checked expression. `+`, `==` and `!=` only ever see Int or Text,
 /// so for them i32 means Text.
 fn expr_wasm_type(expr: &Expr, cx: &Cx) -> &'static str {
-    let named = |ty: &str| wasm_type(ty).unwrap_or("i32");
+    wasm_type(&type_name(expr, cx)).unwrap_or("i32")
+}
+
+/// The type of a checked expression, as a program would write it.
+fn type_name(expr: &Expr, cx: &Cx) -> String {
     match expr {
-        Expr::Int(_) => "i64",
-        Expr::Binary { left, .. } => expr_wasm_type(left, cx),
-        Expr::Var(name) => named(&cx.locals[name]),
-        Expr::Call { name, .. } => match cx.functions.iter().find(|f| &f.name == name) {
-            Some(f) => f.return_type.as_deref().map_or("i32", named),
-            None if name == "len" => "i64",
-            None => BUILTINS.iter().find(|b| b.0 == name).map_or("i32", |b| b.2),
-        },
-        Expr::Bool(_) | Expr::Compare { .. } | Expr::Logic { .. } | Expr::Not(_) | Expr::Str(_) | Expr::List(_) => "i32",
-        Expr::Index { list, .. } => item_wasm_type(list, cx),
+        Expr::Int(_) => "Int".into(),
+        Expr::Str(_) => "Text".into(),
+        Expr::Bool(_) | Expr::Compare { .. } | Expr::Logic { .. } | Expr::Not(_) => "Bool".into(),
+        Expr::Binary { left, .. } => type_name(left, cx),
+        Expr::Var(name) => cx.locals[name].clone(),
+        // the items of an empty list are never looked at
+        Expr::List(items) => format!("List({})", items.first().map_or("Int".into(), |item| type_name(item, cx))),
+        Expr::Index { list, .. } => {
+            let list = type_name(list, cx);
+            list.strip_prefix("List(").and_then(|rest| rest.strip_suffix(')')).unwrap_or("Int").to_string()
+        }
         Expr::Field { value, field } => field_of(value, field, cx).1,
+        Expr::Call { name, args } => match cx.functions.iter().find(|f| &f.name == name) {
+            Some(f) => f.return_type.clone().unwrap_or_default(),
+            None => match name.as_str() {
+                "len" | "fetch" | "now" | "roll" => "Int".into(),
+                "div" => "Result(Int)".into(),
+                "read" | "err" => "Result(Text)".into(),
+                "ok" => format!("Result({})", type_name(&args[0], cx)),
+                "file_key" => "File".into(),
+                "net_key" => "Net".into(),
+                "clock_key" => "Clock".into(),
+                "random_key" => "Random".into(),
+                record => record.into(),
+            },
+        },
     }
 }
 
-/// A checked field access: the field's byte offset in its record, and its wasm type.
-fn field_of(value: &Expr, field: &str, cx: &Cx) -> (usize, &'static str) {
-    let record_name = match value {
-        Expr::Var(name) => cx.locals[name].as_str(),
-        Expr::Call { name, .. } => match cx.functions.iter().find(|f| &f.name == name) {
-            Some(f) => f.return_type.as_deref().unwrap_or(""),
-            None => name.as_str(),
-        },
-        _ => "",
-    };
+/// A checked field access: the field's byte offset in its record, and its type.
+fn field_of(value: &Expr, field: &str, cx: &Cx) -> (usize, String) {
+    let record = type_name(value, cx);
     cx.records
         .iter()
-        .find(|r| r.name == record_name)
-        .and_then(|r| r.fields.iter().position(|f| f.name == field).map(|place| (place, &r.fields[place])))
-        .map_or((4, "i64"), |(place, f)| (4 + 8 * place, wasm_type(&f.ty).unwrap_or("i64")))
+        .find(|r| r.name == record)
+        .and_then(|r| r.fields.iter().position(|f| f.name == field).map(|place| (4 + 8 * place, r.fields[place].ty.clone())))
+        .unwrap_or((4, "Int".into()))
 }
 
 /// Allocates `[len][8-byte cell]...` and stores each value in turn, leaving the pointer on the stack.
@@ -995,17 +1016,6 @@ fn emit_cells(values: &[Expr], cx: &mut Cx, out: &mut String) -> Result<(), Stri
         out.push_str("call $rt.list_set\n    ");
     }
     Ok(())
-}
-
-/// The wasm type of the items of a checked List expression.
-fn item_wasm_type(list: &Expr, cx: &Cx) -> &'static str {
-    let ty = match list {
-        Expr::List(items) => return items.first().map_or("i64", |item| expr_wasm_type(item, cx)),
-        Expr::Var(name) => cx.locals[name].as_str(),
-        Expr::Call { name, .. } => cx.functions.iter().find(|f| &f.name == name).and_then(|f| f.return_type.as_deref()).unwrap_or(""),
-        _ => "",
-    };
-    ty.strip_prefix("List(").and_then(|rest| rest.strip_suffix(')')).map_or("i64", |item| wasm_type(item).unwrap_or("i64"))
 }
 
 fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
@@ -1057,7 +1067,7 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
             let (offset, ty) = field_of(value, field, cx);
             emit_expr(value, cx, out)?;
             // An i32 field was widened with its high bytes zero, so its low 4 bytes are the value.
-            out.push_str(&format!("{ty}.load offset={offset}\n    "));
+            out.push_str(&format!("{}.load offset={offset}\n    ", wasm_type(&ty).unwrap_or("i32")));
         }
         Expr::Index { list, index } => {
             let safe = safe_index(list, index, cx);
@@ -1068,7 +1078,7 @@ fn emit_expr(expr: &Expr, cx: &mut Cx, out: &mut String) -> Result<(), String> {
                 out.push_str(CHECKED_INDEX);
             }
             out.push_str(INDEX);
-            if item_wasm_type(list, cx) == "i32" {
+            if expr_wasm_type(expr, cx) == "i32" {
                 out.push_str("i32.wrap_i64\n    ");
             }
         }

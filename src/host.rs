@@ -1,9 +1,10 @@
 //! The host side of permission keys. Wasm only ever holds i32 handles; the host owns
 //! the table that says what each handle is and what it covers, and checks it on every use.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use wasmtime::{Caller, Error, Linker, ResourceLimiter};
+use wasmtime::{Caller, Error, Linker, ResourceLimiter, Trap};
 
 /// Default limits, each changed with a `sentinel run` flag (`--max-fuel`, `--max-memory`, `--max-output`).
 /// Fuel is roughly one unit per wasm instruction: fib(35) needs about 0.9 billion, and the default
@@ -15,6 +16,16 @@ pub const DEFAULT_OUTPUT: usize = 1 << 20;
 /// wasm32 memory can't pass 4 GiB anyway.
 pub const MAX_MEMORY_MIB: u64 = 4096;
 pub const MAX_OUTPUT_KIB: u64 = 1 << 20;
+
+/// Fuel for work the host does on a program's behalf, which wasm's own count doesn't see: without it
+/// a loop of host calls could run for hours inside the limit. Set by timing each call against the
+/// 10 to 20 units that wasm burns in a nanosecond.
+const READ_FUEL: u64 = 400_000;
+const READ_BYTE_FUEL: u64 = 10;
+const NOW_FUEL: u64 = 500;
+const ROLL_FUEL: u64 = 2_000;
+/// Longer than any path an operating system opens.
+const MAX_PATH: usize = 4096;
 
 /// What the host is willing to grant. Everything is refused by default; Network access is never granted yet.
 pub struct Host {
@@ -51,6 +62,35 @@ fn real_path(path: &Path) -> Option<PathBuf> {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         Some(std::fs::canonicalize(parent).ok()?.join(path.file_name()?))
     })
+}
+
+/// Opens `real`, a path with no links in it, and fails if by now it has one: another process could
+/// have swapped a directory for a link since `real` was checked.
+fn open_real(real: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW_ANY: no component may be a link. O_NONBLOCK: a pipe swapped in can't block.
+        options.custom_flags(0x2000_0000 | 0x4);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(0o4000); // O_NONBLOCK, on every architecture we build for
+    }
+    let file = options.open(real)?;
+    // Linux says where an open file really is.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        if std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != real {
+            return Err(std::io::Error::other("the file moved while it was being opened"));
+        }
+    }
+    // shortcut: on other systems the race stays open; needs their own call to ask the same question
+    Ok(file)
 }
 
 impl Default for Host {
@@ -142,7 +182,7 @@ impl Host {
     /// What `read(file, path)` gives: the bytes of an allowed file, or the err message.
     /// Only a real path is ever opened, and only when it is an allowed file or inside an allowed
     /// directory. A path outside gets the same answer whether or not it exists.
-    fn read_path(&self, path: &str) -> Result<Vec<u8>, String> {
+    pub(crate) fn read_path(&self, path: &str) -> Result<Vec<u8>, String> {
         let refused = || {
             let allowed: Vec<_> = self.files.iter().map(|f| f.display().to_string()).collect();
             format!("path '{path}' is not covered by this File key, which covers only: {} (the host allows more with --allow-file)", allowed.join(", "))
@@ -153,7 +193,7 @@ impl Host {
         match std::fs::canonicalize(path) {
             // macOS resolves `file/` to the file and Linux refuses it; refuse it everywhere.
             Ok(real) if self.covers(&real) && path.ends_with('/') && !real.is_dir() => Err("not a directory (the path ends with '/')".to_string()),
-            Ok(real) if self.covers(&real) => std::fs::read(&real).map_err(|e| e.to_string()),
+            Ok(real) if self.covers(&real) => self.read_file(&real).map_err(|e| e.to_string()),
             Ok(_) => Err(refused()),
             // Covered but unreadable as written (missing, or `file/`): say why, and open nothing.
             Err(e) if real_path(Path::new(path)).is_some_and(|real| self.covers(&real)) => Err(match e.kind() {
@@ -162,6 +202,25 @@ impl Host {
             }),
             Err(_) => Err(refused()),
         }
+    }
+
+    /// Opening a pipe or a device can block forever, so only a regular file is read. Reading stops
+    /// one byte past the memory limit: the program can't hold more, and copying that in reports it.
+    fn read_file(&self, real: &Path) -> std::io::Result<Vec<u8>> {
+        let not_a_file = || std::io::Error::other("not a regular file");
+        if !std::fs::metadata(real)?.is_file() {
+            return Err(not_a_file());
+        }
+        let file = open_real(real)?;
+        let about = file.metadata()?;
+        if !about.is_file() {
+            return Err(not_a_file());
+        }
+        let most = (self.max_memory as u64).saturating_add(1);
+        // sized up front: growing in steps leaves several times the file's size behind
+        let mut bytes = Vec::with_capacity(about.len().min(most) as usize + 1);
+        file.take(most).read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     fn get(&self, handle: i32) -> Option<&Key> {
@@ -175,7 +234,8 @@ impl Host {
         self.grant(key)
     }
 
-    /// A new handle for `key`, if this host grants that kind at all. The one place that decides,
+    /// The handle for `key`, if this host grants that kind at all. Keys of a kind are all alike, so
+    /// asking again gives the same handle and a loop can't grow the table. The one place that decides,
     /// both for `file_key(warden)` and friends and for an export's key parameters.
     fn grant(&mut self, key: Key) -> Result<i32, Error> {
         let refused = match key {
@@ -186,6 +246,9 @@ impl Host {
         };
         if refused {
             return Err(Error::msg(format!("this host grants no {:?} access", key)));
+        }
+        if let Some(held) = self.keys.iter().position(|k| *k == key) {
+            return Ok(held as i32);
         }
         self.keys.push(key);
         Ok((self.keys.len() - 1) as i32)
@@ -216,13 +279,23 @@ fn memory(c: &mut Caller<'_, Host>) -> Result<wasmtime::Memory, Error> {
     c.get_export("rt.memory").and_then(|e| e.into_memory()).ok_or_else(|| Error::msg("module exports no memory"))
 }
 
-/// The bytes of the Text at `ptr` (`[len: i32][bytes]`), checked against the memory's bounds.
-fn text_at(c: &mut Caller<'_, Host>, ptr: i32) -> Result<Vec<u8>, Error> {
+/// Takes `units` of fuel for work the host is about to do or just did.
+fn charge(c: &mut Caller<'_, Host>, units: u64) -> Result<(), Error> {
+    // Only a dev build that turned fuel off (see `load`) has none to take.
+    let Ok(left) = c.get_fuel() else { return Ok(()) };
+    c.set_fuel(left.saturating_sub(units))?;
+    if left < units { Err(Trap::OutOfFuel.into()) } else { Ok(()) }
+}
+
+/// The bytes of the Text at `ptr` (`[len: i32][bytes]`), checked against the memory's bounds, or None
+/// if there are more than `max`, before copying any.
+fn text_at(c: &mut Caller<'_, Host>, ptr: i32, max: usize) -> Result<Option<Vec<u8>>, Error> {
     let data = memory(c)?.data(&*c);
     let start = ptr as u32 as usize;
     let bad = || Error::msg(format!("{} is not a Text in memory", ptr));
     let len = u32::from_le_bytes(data.get(start..start + 4).ok_or_else(bad)?.try_into()?) as usize;
-    Ok(data.get(start + 4..start + 4 + len).ok_or_else(bad)?.to_vec())
+    let bytes = data.get(start + 4..start + 4 + len).ok_or_else(bad)?;
+    Ok((len <= max).then(|| bytes.to_vec()))
 }
 
 /// Copies `bytes` into fresh memory from the module's own allocator.
@@ -295,11 +368,16 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     // file, is an Err the program handles.
     linker.func_wrap(IMPORTS, "read", |mut c: Caller<'_, Host>, key: i32, path: i32| -> Result<i32, Error> {
         c.data().check(key, Key::File, "File")?;
-        let path = String::from_utf8_lossy(&text_at(&mut c, path)?).into_owned();
-        let (tag, bytes) = match c.data().read_path(&path) {
+        charge(&mut c, READ_FUEL)?;
+        let read = match text_at(&mut c, path, MAX_PATH)? {
+            Some(path) => c.data().read_path(&String::from_utf8_lossy(&path)),
+            None => Err(format!("path is longer than {MAX_PATH} bytes")),
+        };
+        let (tag, bytes) = match read {
             Ok(bytes) => (0u32, bytes),
             Err(e) => (1, e.into_bytes()),
         };
+        charge(&mut c, READ_BYTE_FUEL * bytes.len() as u64)?;
         let len = u32::try_from(bytes.len()).map_err(|_| Error::msg("file too large for wasm memory"))?;
         let text = put(&mut c, &[&len.to_le_bytes()[..], &bytes].concat())?;
         put(&mut c, &[tag.to_le_bytes(), (text as u32).to_le_bytes(), [0; 4]].concat())
@@ -317,29 +395,33 @@ pub fn link(linker: &mut Linker<Host>) -> Result<(), Error> {
     })?;
     // print needs no key: it writes only to the host's own output buffer.
     linker.func_wrap(IMPORTS, "print", |mut c: Caller<'_, Host>, text: i32| -> Result<(), Error> {
-        let bytes = text_at(&mut c, text)?;
+        let room = c.data().max_output.saturating_sub(c.data().out.len());
+        let bytes = text_at(&mut c, text, room)?;
         let host = c.data_mut();
-        if host.out.len() + bytes.len() + 1 > host.max_output {
+        // Bytes that aren't UTF-8 grow when replaced, so measure what will be stored.
+        let line = bytes.as_deref().map(String::from_utf8_lossy);
+        let Some(line) = line.filter(|line| line.len() < room) else {
             return Err(Error::msg(format!(
                 "program printed more than {} KiB (raise it with --max-output)",
                 host.max_output >> 10
             )));
-        }
-        let out = &mut host.out;
-        out.push_str(&String::from_utf8_lossy(&bytes));
-        out.push('\n');
+        };
+        host.out.push_str(&line);
+        host.out.push('\n');
         Ok(())
     })?;
     linker.func_wrap(IMPORTS, "fetch", |_: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
         Err(Error::msg(format!("handle {} is not a Net key", key)))
     })?;
-    linker.func_wrap(IMPORTS, "now", |c: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
+    linker.func_wrap(IMPORTS, "now", |mut c: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
         c.data().check(key, Key::Clock, "Clock")?;
+        charge(&mut c, NOW_FUEL)?;
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(Error::msg)?;
         Ok(since.as_secs() as i64)
     })?;
-    linker.func_wrap(IMPORTS, "roll", |c: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
+    linker.func_wrap(IMPORTS, "roll", |mut c: Caller<'_, Host>, key: i32| -> Result<i64, Error> {
         c.data().check(key, Key::Random, "Random")?;
+        charge(&mut c, ROLL_FUEL)?;
         Ok(die_roll(getrandom::fill)?)
     })?;
     Ok(())

@@ -1,0 +1,45 @@
+# Records in records, Lists and Results: an account with a list of transactions.
+# expect: balance_of(1) = 7500
+# expect: largest(1) = 12000
+# expect: largest(0) = -1
+# prints: rent
+
+record Transaction:
+    note: Text
+    cents: Int
+
+# A record can use the records declared above it.
+record Account:
+    owner: Text
+    history: List(Transaction)
+
+fn sample(n: Int) -> Account:
+    if n == 0:
+        return Account("Asha", [])
+    return Account("Ravi", [Transaction("salary", 12000), Transaction("rent", -4500)])
+
+fn balance_of(n: Int) -> Int:
+    let account = sample(n)
+    let total = 0
+    for i in range(0, len(account.history)):
+        total = total + account.history[i].cents
+    return total
+
+fn find_largest(items: List(Transaction)) -> Result(Transaction):
+    if len(items) == 0:
+        return err("no transactions")
+    let best = items[0]
+    for i in range(1, len(items)):
+        if items[i].cents > best.cents:
+            best = items[i]
+    return ok(best)
+
+fn largest(n: Int) -> Int:
+    match find_largest(sample(n).history):
+        ok(t):
+            return t.cents
+        err(e):
+            return -1
+
+fn main():
+    print(sample(1).history[1].note)
